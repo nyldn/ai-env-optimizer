@@ -15,14 +15,18 @@ versioning.
 - Add `billing.api_keys`: API keys that replace a Claude, ChatGPT, or Antigravity
   subscription login in this environment, in launch agents, or in provider settings.
 - Add `host.background_jobs`: launch agents that ended with an error and stayed down.
-- Add `host.credential_files`: login files that other accounts can open, through their mode or
-  an access list.
+- Add `host.credential_files`: login files whose mode or access list lets other accounts in.
 - Warn about Claude Code before 2.1.317, Codex before 0.131.0, and Antigravity before
-  1.5.27, which have published faults. Detect Antigravity and Mole.
+  1.5.27, which have published faults
+  ([Claude Code](https://github.com/anthropics/claude-code/issues/105645),
+  [Codex](https://nvd.nist.gov/vuln/detail/CVE-2026-19592),
+  [Antigravity](https://antigravity.google/docs/changelog/)). Detect Antigravity and Mole.
 - Report missing optional tools, and shared skills that differ, as information instead of
   warnings. Several skill installers write a different version for each tool on purpose.
 - Keep the other results of an evening run when storage cannot be measured, and say in
   `doctor` when the data folder is inside a folder that another tool manages.
+- Remove access lists that a custom data folder passes on from the files written there, and
+  read command output beyond 2,000 characters.
 - Skip the workspace scan in an evening run when no workspace root is saved and `~/git`
   does not exist, instead of scanning the folder that launchd starts in.
 

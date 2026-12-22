@@ -270,11 +270,12 @@ module AIOptimizer
       end
       if token
         @stdout.puts("Moved #{items(result.fetch("moved_items"))}, about #{gigabytes(result.fetch("moved_bytes"))}, to Trash/#{result.fetch("trash_folder")}.")
+        print_unknown_sizes(result)
         @stdout.puts("Left in place: #{result.fetch("skipped_items")}. The space is free once you empty the Trash.")
         return 0
       end
       @stdout.puts("Disk preview: about #{gigabytes(result.fetch("reclaimable_bytes"))} in #{items(result.fetch("items"))}. Nothing was moved.")
-      @stdout.puts("  Size unknown for #{items(result.fetch("unknown_sizes"))}, not included above") if result.fetch("unknown_sizes").positive?
+      print_unknown_sizes(result)
       result.fetch("sections").each do |section|
         @stdout.puts("  #{section.fetch("name")}: #{items(section.fetch("items"))}, about #{gigabytes(section.fetch("bytes"))}")
       end
@@ -291,6 +292,11 @@ module AIOptimizer
 
     def gigabytes(bytes)
       format("%.1f GB", bytes / 1_000_000_000.0)
+    end
+
+    def print_unknown_sizes(result)
+      count = result.fetch("unknown_sizes")
+      @stdout.puts("  Size unknown for #{items(count)}, not included in the total") if count.positive?
     end
 
     # Only the standard place is shown; a custom one can contain a private name.
@@ -409,6 +415,7 @@ module AIOptimizer
         if (disk = (completed || payload)["disk"])
           size = disk.key?("reclaimable_bytes") ? "about #{gigabytes(disk["reclaimable_bytes"])} can go; review it with ai-env-optimizer disk" : "could not complete"
           @stdout.puts("Disk preview on #{disk.fetch("checked_at")[0, 10]}: #{size}")
+          print_unknown_sizes({ "unknown_sizes" => 0 }.merge(disk))
         end
         print_problems(completed || payload)
       end
@@ -448,7 +455,7 @@ module AIOptimizer
       config.claim
       values = begin
         config.load if StorageWalk.present?(config.path)
-      rescue ConfigError
+      rescue ConfigError, OwnershipError
         nil
       end
       # Without a saved or usual workspace root, launchd's own folder would be scanned instead.

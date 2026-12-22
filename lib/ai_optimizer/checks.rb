@@ -546,6 +546,8 @@ module AIOptimizer
           required: true, affects: ["ai-env-optimizer"]
         )]
       end
+      saved = StorageWalk.present?(config.path)
+      config.load if saved
       if overlapping_data_folder?
         return [Finding.new(
           id: "product.config", category: "product", status: "warn",
@@ -555,8 +557,7 @@ module AIOptimizer
           required: true, affects: ["ai-env-optimizer"]
         )]
       end
-      if StorageWalk.present?(config.path)
-        config.load
+      if saved
         [Finding.new(
           id: "product.config", category: "product", status: "pass",
           message: "AI Environment Optimizer configuration is valid", required: true,
@@ -721,8 +722,7 @@ module AIOptimizer
         timeout: 8, env: git_environment(repo)
       )
       return [] if result.status == 1 # no filter is configured
-      # Output at the redaction limit may be cut short.
-      return nil if !result.success? || result.incomplete || result.stdout.length >= Redactor::MAX_DETAIL_CHARACTERS
+      return nil if !result.success? || result.incomplete
 
       names = result.stdout.each_line.map { |line| line.chomp[/\Afilter\.([\w.-]+)\.(?:clean|process)\z/, 1] }
       names.include?(nil) ? nil : names.uniq

@@ -25,8 +25,8 @@ The doctor may inspect:
   for automatic login is discarded;
 - labels and environment variable names of launch agents in `~/Library/LaunchAgents`, and
   how each one last ended. Values are never read;
-- the names, never the values, of variables in the current environment, and three
-  settings in Claude Code and Antigravity configuration that select an API key;
+- the names of variables in the current environment, and three settings in Claude Code and
+  Antigravity configuration that select an API key. Values are only tested for being empty;
 - owner and permissions of Claude, Codex, and Gemini login files, never their contents;
 - aggregate allocated bytes and age buckets for a fixed catalog of AI-related
   storage locations and additional `~/.claude-*` and `~/.codex-*` profiles.
@@ -62,7 +62,8 @@ Scheduled maintenance replaces one local latest-run receipt after the execution-
 evening guard, keeps a copy of each completed one for 30 days (the newest until another
 run completes), and may show a local macOS
 notification containing only public finding IDs. An incomplete run records the
-class of the error, never its message. Configuration, receipts, and scheduler
+class of the error, never its message. `report` checks the shape of a receipt, not who wrote
+it: only your own account can write to the data folder. Configuration, receipts, and scheduler
 logs use owner-only permissions. Its fixed maintenance launcher is also
 owner-only and uses only the shell-quoted absolute executable path written by the explicit `schedule`
 command. That path does not appear in the launchd plist.

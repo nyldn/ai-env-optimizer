@@ -591,13 +591,17 @@ class CLITest < Minitest::Test
     in_tmpdir do |home|
       config = AIOptimizer::Config.new(data_dir: File.join(home, "data"))
       config.save(config.defaults)
-      File.write(config.path, "{")
-      AIOptimizer::Scheduler.stub(:inside_window?, true) do
-        AIOptimizer::Scanner.stub(:new, ->(_context) { flunk "the workspace was scanned" }) do
-          evening_cli(home, []).run(["run-maintenance"])
+      damage = [-> { File.write(config.path, "{") }, -> { File.delete(config.path); File.symlink("/dev/null", config.path) }]
+      damage.each do |change|
+        change.call
+        FileUtils.rm_rf(File.join(home, "data", "reports"))
+        AIOptimizer::Scheduler.stub(:inside_window?, true) do
+          AIOptimizer::Scanner.stub(:new, ->(_context) { flunk "the workspace was scanned" }) do
+            evening_cli(home, []).run(["run-maintenance"])
+          end
         end
+        assert_equal "failed", AIOptimizer::Maintenance.latest_receipt(File.join(home, "data")).fetch("status")
       end
-      assert_equal "failed", AIOptimizer::Maintenance.latest_receipt(File.join(home, "data")).fetch("status")
     end
   end
 
@@ -646,7 +650,12 @@ class CLITest < Minitest::Test
       assert_equal [false, false], saved.call
       assert_equal [true, true], saved.call("--unattended", "--weekly-disk-preview")
       assert_equal [true, true], saved.call
+      restart = lambda do
+        JSON.parse(run_cli("doctor", "--json", env: env).first).fetch("findings").find { |item| item["id"] == "host.restart" }.fetch("status")
+      end
+      refute_equal "info", restart.call
       assert_equal [false, true], saved.call("--no-unattended")
+      assert_equal "info", restart.call
     end
   end
 

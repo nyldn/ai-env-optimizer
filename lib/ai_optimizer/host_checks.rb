@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "etc"
 require "json"
 
 module AIOptimizer
@@ -50,7 +51,7 @@ module AIOptimizer
       power = power_settings
       updates = setting("/Library/Preferences/com.apple.SoftwareUpdate", "AutomaticallyInstallMacOSUpdates")
       problems = []
-      problems << "it sleeps while on AC power" if power && power.fetch("sleep", "0") != "0"
+      problems << "it sleeps while on AC power" if power && power["sleep"] != "0"
       problems << "it stays off after a power failure" if power && power["autorestart"] == "0"
       problems << "it installs macOS updates, and restarts for them, by itself" if updates == "1"
       status = if !@context.unattended
@@ -83,14 +84,17 @@ module AIOptimizer
     # The value, or :unset or :unreadable. defaults reports a missing key as a failure.
     def setting(domain, key)
       result = @context.runner.run(["/usr/bin/defaults", "read", domain, key], timeout: 5)
-      return result.stdout.to_s.strip if result.success?
-
+      if result.success?
+        value = result.stdout.to_s.strip
+        return value.empty? ? :unset : value
+      end
       result.stderr.to_s.match?(/does not exist|Could not find key/) ? :unset : :unreadable
     end
 
     def power_settings
       section = output("/usr/bin/pmset", "-g", "custom").to_s[/^AC Power:\n((?:[ \t].*(?:\n|\z))+)/, 1]
-      section&.scan(/^\s*([a-z]+)[ \t]+(\d+)/)&.to_h
+      settings = section.to_s.scan(/^\s*([a-z]+)[ \t]+(\d+)/).to_h
+      settings if settings.key?("sleep")
     end
 
     def sentence(problems)
@@ -160,7 +164,7 @@ module AIOptimizer
       [Finding.new(
         id: "billing.api_keys", category: "billing", status: warn ? "warn" : "pass",
         message: "Settings that replace a subscription login inspected",
-        detail: "#{detail} Values were not read. Keys set in shell profiles or inside scripts are not found.",
+        detail: "#{detail} Values are not reported. Keys set in shell profiles or inside scripts are not found.",
         remediation: if !places.empty?
                        "Remove the key where you want to use your Claude or ChatGPT subscription. Ignore this if you meant to pay through the API."
                      elsif warn
@@ -189,8 +193,8 @@ module AIOptimizer
         settings = JSON.parse(File.read(path, encoding: "BOM|UTF-8"))
         raise ConfigError, "settings root must be an object" unless settings.is_a?(Hash)
 
-        environment = settings["env"].is_a?(Hash) ? settings["env"].keys : []
-        found << label if settings["apiKeyHelper"] || settings["modelProvider"] == "gemini" || !(environment & KEYS).empty?
+        environment = settings["env"].is_a?(Hash) ? settings["env"].reject { |_name, value| value.to_s.empty? }.keys : []
+        found << label if !settings["apiKeyHelper"].to_s.empty? || settings["modelProvider"] == "gemini" || !(environment & KEYS).empty?
       rescue JSON::ParserError, ConfigError, ArgumentError, SystemCallError
         unreadable << label
       end
@@ -223,7 +227,7 @@ module AIOptimizer
       [Finding.new(
         id: "host.background_jobs", category: "host", status: status,
         message: "Background jobs inspected",
-        detail: "#{failed} of #{loaded} loaded launch agents last ended with an error and are not running. " \
+        detail: "#{failed} of #{loaded} loaded launch agents last ended with an error or were killed, and are not running. " \
           "#{"#{unchecked} could not be checked. " if unchecked.positive?}Names are omitted; only ~/Library/LaunchAgents is checked.",
         remediation: if failed.positive?
                        "Run launchctl list, look for a Status other than 0 beside the jobs in ~/Library/LaunchAgents, then read that job's log."
@@ -257,7 +261,7 @@ module AIOptimizer
     ID_PREFIXES = %w[host.credential_files].freeze
     FILES = { /\A\.codex(-.+)?\z/ => "auth.json", /\A\.claude(-.+)?\z/ => ".credentials.json", /\A\.gemini\z/ => "oauth_creds.json" }.freeze
     # An access list can let another account in although the mode does not.
-    ACCESS = /^ +\d+: .* allow .*\b(?:read|write|append|writesecurity|chown)\b/.freeze
+    ACCESS = /^ +\d+: (\S+) .*\ballow .*\b(?:read|write|append|writesecurity|chown)\b/.freeze
 
     def initialize(context)
       @context = context
@@ -274,7 +278,7 @@ module AIOptimizer
       [Finding.new(
         id: "host.credential_files", category: "host", status: warn ? "warn" : "pass",
         message: "Login file permissions inspected",
-        detail: "#{found} login #{found == 1 ? "file" : "files"} found; #{exposed} open to other accounts or owned by one" \
+        detail: "#{found} login #{found == 1 ? "file" : "files"} found; #{exposed} with permissions for other accounts or owned by one" \
           "#{"; #{unchecked} could not be checked" if unchecked.positive?}. Contents were not read. Logins kept in the Keychain are not counted.",
         remediation: warn ? "Look at auth.json in each ~/.codex folder, .credentials.json in each ~/.claude folder, and oauth_creds.json in ~/.gemini with ls -le. Own them, run chmod 600, and run chmod -N if an access list is shown." : nil,
         required: false, affects: %w[claude codex gemini]
@@ -296,7 +300,8 @@ module AIOptimizer
       listing = @context.runner.run(["/bin/ls", "-lde", File.realpath(path)], timeout: 5)
       return :unchecked unless listing.success?
 
-      listing.stdout.to_s.match?(ACCESS) ? :exposed : :private
+      allowed = listing.stdout.to_s.scan(ACCESS).flatten - ["user:#{Etc.getpwuid(stat.uid)&.name}"]
+      allowed.empty? ? :private : :exposed
     rescue SystemCallError
       :unchecked
     end

@@ -76,11 +76,13 @@ class HostChecksTest < Minitest::Test
       known = { PMSET => result(power), UPDATES => result("0\n"), LOGIN => unset, VAULT => result("FileVault is Off.\n") }
       { { UPDATES => unset } => "updates by itself is not set", { UPDATES => result("", 124) } => "updates by itself could not be read",
         { VAULT => result("", 1) } => "FileVault status could not be read", { LOGIN => result("", 124) } => "Automatic login could not be read",
+        { PMSET => result("AC Power:\n displaysleep         10\n") } => "Power settings could not be read", { UPDATES => result("\n") } => "updates by itself is not set",
         { VAULT => result("FileVault is On.\n") } => "must unlock the disk" }.each do |change, text|
         detail = finding(AIOptimizer::RestartCheck, home, known.merge(change), unattended: true).detail
         assert_includes detail, text
-        refute_includes detail, "only once someone logs in" unless change.key?(UPDATES)
+        refute_includes detail, "only once someone logs in" unless change.key?(UPDATES) || change.key?(PMSET)
       end
+      assert_includes finding(AIOptimizer::RestartCheck, home, known.merge(LOGIN => result("\n")), unattended: true).detail, "only once someone logs in"
     end
   end
 
@@ -116,6 +118,14 @@ class HostChecksTest < Minitest::Test
         assert_includes found.detail, text
       end
       refute_match(/private/, found.to_h.to_s)
+    end
+  end
+
+  def test_blank_keys_do_not_replace_a_login
+    in_tmpdir do |home|
+      FileUtils.mkdir_p(File.join(home, ".claude"))
+      File.write(File.join(home, ".claude", "settings.json"), JSON.generate("env" => { "ANTHROPIC_API_KEY" => "" }, "apiKeyHelper" => ""))
+      assert_equal "pass", finding(AIOptimizer::BillingCheck, home).status
     end
   end
 
@@ -174,12 +184,12 @@ class HostChecksTest < Minitest::Test
         File.chmod(0o600, File.join(home, folder, name))
       end
       found = finding(AIOptimizer::CredentialFilesCheck, home)
-      assert_equal ["pass", true], [found.status, found.detail.start_with?("3 login files found; 0 open")]
+      assert_equal ["pass", true], [found.status, found.detail.start_with?("3 login files found; 0 with permissions")]
 
       File.chmod(0o640, File.join(home, ".codex-private", "auth.json"))
       found = finding(AIOptimizer::CredentialFilesCheck, home)
       assert_equal "warn", found.status
-      assert_includes found.detail, "1 open to other accounts"
+      assert_includes found.detail, "1 with permissions for other accounts"
       refute_match(/private/, found.to_h.to_s)
 
       File.delete(File.join(home, ".codex", "auth.json"))
@@ -199,13 +209,15 @@ class HostChecksTest < Minitest::Test
       assert_equal "pass", check.call.status
       assert system("/bin/chmod", "+a", "everyone deny append", path)
       assert_equal "pass", check.call.status
+      assert system("/bin/chmod", "+a", "user:#{Etc.getpwuid.name} allow read", path)
+      assert_equal "pass", check.call.status
       assert system("/bin/chmod", "+a", "everyone allow read", path)
       assert_equal "warn", check.call.status
-      assert_includes check.call.detail, "1 open to other accounts"
+      assert_includes check.call.detail, "1 with permissions for other accounts"
 
       File.chmod(0o000, File.dirname(path))
       assert_equal "warn", check.call.status
-      assert_includes check.call.detail, "0 login files found; 0 open to other accounts or owned by one; 1 could not be checked"
+      assert_includes check.call.detail, "0 login files found; 0 with permissions for other accounts or owned by one; 1 could not be checked"
     ensure
       File.chmod(0o700, File.join(home, ".codex"))
     end
@@ -250,6 +262,15 @@ class HostChecksTest < Minitest::Test
         AIOptimizer::ProductCheck.new(context).call.first.status
       end
       assert_equal %w[warn warn info], statuses
+
+      config = AIOptimizer::Config.new(data_dir: File.join(home, ".codex", "custom", "state"))
+      config.claim
+      File.write(config.path, "{")
+      context = AIOptimizer::CheckContext.new(
+        home: home, data_dir: config.data_dir, workspace_root: home, path: "",
+        runner: TestSupport::FakeCommandRunner.new, platform: "darwin", architecture: "arm64", macos_version: "15.6"
+      )
+      assert_equal "fail", AIOptimizer::ProductCheck.new(context).call.first.status
     end
   end
 end

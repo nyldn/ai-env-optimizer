@@ -356,7 +356,7 @@ class MaintenanceTest < Minitest::Test
     in_tmpdir do |dir|
       runs = 0
       notices = []
-      disk = -> { runs += 1; { "items" => 3, "reclaimable_bytes" => 6 * 1000**3 } }
+      disk = -> { runs += 1; { "items" => 3, "reclaimable_bytes" => 6 * 1000**3, "unknown_sizes" => 0 } }
       nightly(dir, 0, {}, notices: notices)
       receipts = (1..8).map { |day| nightly(dir, day, {}, notices: notices, disk: disk) }
       assert_equal 2, runs
@@ -366,9 +366,19 @@ class MaintenanceTest < Minitest::Test
     end
   end
 
+  def test_a_disk_preview_with_unknown_sizes_does_not_resolve_a_warning
+    in_tmpdir do |dir|
+      nightly(dir, 0, {}, disk: -> { { "items" => 3, "reclaimable_bytes" => 6 * 1000**3, "unknown_sizes" => 0 } })
+      unsure = nightly(dir, 8, {}, disk: -> { { "items" => 3, "reclaimable_bytes" => 0, "unknown_sizes" => 3 } })
+      assert_equal({ "disk.reclaimable" => "warn" }, unsure.fetch("problems"))
+      assert_empty unsure.fetch("changes").fetch("resolved")
+      assert_equal unsure, AIOptimizer::Maintenance.latest_receipt(dir)
+    end
+  end
+
   def test_turning_the_disk_preview_off_is_not_reported_as_resolved
     in_tmpdir do |dir|
-      nightly(dir, 0, {}, disk: -> { { "items" => 3, "reclaimable_bytes" => 6 * 1000**3 } })
+      nightly(dir, 0, {}, disk: -> { { "items" => 3, "reclaimable_bytes" => 6 * 1000**3, "unknown_sizes" => 0 } })
       off = nightly(dir, 1, {})
       assert_equal({ "new" => [], "worsened" => [], "resolved" => [] }, off.fetch("changes"))
       assert_empty off.fetch("problems")
@@ -377,13 +387,13 @@ class MaintenanceTest < Minitest::Test
 
   def test_a_failed_disk_preview_is_repeated_and_resolves_nothing
     in_tmpdir do |dir|
-      large = -> { { "items" => 3, "reclaimable_bytes" => 6 * 1000**3 } }
+      large = -> { { "items" => 3, "reclaimable_bytes" => 6 * 1000**3, "unknown_sizes" => 0 } }
       failing = -> { raise AIOptimizer::InternalError, "private" }
       nightly(dir, 0, {}, disk: large)
       failed = nightly(dir, 8, {}, disk: failing)
       assert_equal "unknown", failed.dig("disk", "status")
       assert_equal({ "new" => %w[disk.preview], "worsened" => [], "resolved" => [] }, failed.fetch("changes"))
-      small = -> { { "items" => 0, "reclaimable_bytes" => 0 } }
+      small = -> { { "items" => 0, "reclaimable_bytes" => 0, "unknown_sizes" => 0 } }
       assert_equal %w[disk.preview disk.reclaimable], nightly(dir, 9, {}, disk: small).fetch("changes").fetch("resolved")
     end
   end

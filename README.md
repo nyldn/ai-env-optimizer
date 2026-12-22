@@ -192,17 +192,17 @@ The first command takes about a minute, and a few minutes in the evening run. It
 preview in a macOS sandbox without network access, where it can write only to Mole's own
 settings and log folders and to its temporary files. It then saves the exact items that can
 move as `disk-preview.json` in the data folder and prints totals and a token. Read that
-list: Mole decides what is on it, and it can include caches and build files inside your
-projects.
+list: Mole decides what is on it, and it can include logs, large files, old device backups,
+and caches and build files inside your projects.
 
 The second command moves the items on that list to one dated folder in `~/.Trash`, where
 each keeps its place relative to your home folder. An item that was replaced since the
 preview stays. The token expires after an hour, or when another preview replaces the list.
 Links, anything reached through a link, items outside your home folder or on another volume,
-folders that hold data linked from a protected folder, and everything under `~/.claude`,
+whatever a link in a protected folder leads to, and everything under `~/.claude`,
 `~/.codex`, `~/.claude-mem`, and additional profiles are never listed. Mole's own cleanup
-command, which deletes for good and empties the Trash, is never run. The space is free once
-you empty the Trash.
+command, which deletes for good and empties the Trash, is never run. Emptying the
+Trash frees the space, except for files that are also hard-linked from somewhere else.
 
 Quit apps you want to be sure about first: an app that is running can miss a cache that
 is moved away.

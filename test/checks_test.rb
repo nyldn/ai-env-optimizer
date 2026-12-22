@@ -847,7 +847,7 @@ class ChecksTest < Minitest::Test
   def test_workspace_is_unchecked_when_its_filters_cannot_be_turned_off
     lookup = "config --name-only --get-regexp ^filter\\..*\\.(clean|process)$"
     [{ status: 128, stdout: "" }, { status: 124, stdout: "", timed_out: true },
-     { status: 0, stdout: "filter.odd name.clean\n" }, { status: 0, stdout: "filter.a.clean\n" * 200 }].each do |result|
+     { status: 0, stdout: "filter.odd name.clean\n" }, { status: 0, stdout: "filter.a.clean\n", incomplete: true }].each do |result|
       in_tmpdir do |dir|
         repo = File.join(dir, "repo")
         FileUtils.mkdir_p(File.join(repo, ".git"))

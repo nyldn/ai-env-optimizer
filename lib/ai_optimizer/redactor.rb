@@ -6,7 +6,7 @@ module AIOptimizer
 
     module_function
 
-    def scrub(value, home: nil)
+    def scrub(value, home: nil, limit: MAX_DETAIL_CHARACTERS)
       return nil if value.nil?
 
       text = value.to_s.encode("UTF-8", invalid: :replace, undef: :replace, replace: "?")
@@ -16,7 +16,7 @@ module AIOptimizer
       text = text.gsub(/\bBearer\s+[^\s]+/i, "Bearer [redacted]")
       text = text.gsub(/\b(api[_-]?key|token|secret|password)\s*[:=]\s*[^\s,;]+/i, '\\1=[redacted]')
       text = text.gsub(/\b(?:sk|pk|ghp|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{12,}\b/i, "[redacted]")
-      text.length > MAX_DETAIL_CHARACTERS ? text[0, MAX_DETAIL_CHARACTERS] : text
+      text[0, limit]
     end
   end
 end

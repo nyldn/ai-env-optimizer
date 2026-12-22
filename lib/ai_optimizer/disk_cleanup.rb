@@ -3,6 +3,8 @@
 require "digest"
 require "fileutils"
 require "json"
+require "securerandom"
+require "time"
 require "tmpdir"
 
 module AIOptimizer
@@ -52,17 +54,7 @@ module AIOptimizer
 
       config = Config.new(data_dir: @data_dir)
       config.claim
-      items = movable(parse(mole_list))
-      text = "[\n#{items.map { |item| JSON.generate(item.to_h) }.join(",\n")}\n]\n"
-      config.atomic_write(approval_path, text, 0o600)
-      {
-        "status" => "complete",
-        "items" => items.length,
-        "reclaimable_bytes" => bytes(items),
-        "unknown_sizes" => items.count { |item| item.bytes.nil? },
-        "sections" => items.group_by(&:section).map { |name, group| { "name" => name, "items" => group.length, "bytes" => bytes(group) } },
-        "token" => Digest::SHA256.hexdigest(text)
-      }
+      exclusively { save_preview(config) }
     end
 
     # Moves the items of the approved list. One that changed place, was replaced, disappeared,
@@ -70,11 +62,43 @@ module AIOptimizer
     def apply(token)
       raise InternalError, "no disk preview was found; run ai-env-optimizer disk" unless File.file?(approval_path)
 
-      text = File.binread(approval_path)
-      fresh = (@clock.call - File.mtime(approval_path)).between?(-1, LIST_SECONDS)
-      raise InternalError, "disk preview expired; run ai-env-optimizer disk again" unless fresh && Digest::SHA256.hexdigest(text) == token
+      exclusively { move_approved(token) }
+    end
 
-      approved = JSON.parse(text).map { |row| Item.new(*row.values_at(*Item.members.map(&:to_s))) }
+    private
+
+    # Two runs would share Mole's list and the saved one.
+    def exclusively
+      File.open(@data_dir) do |folder|
+        raise InternalError, "another disk preview or cleanup is running; try again when it is done" unless folder.flock(File::LOCK_EX | File::LOCK_NB)
+
+        yield
+      end
+    end
+
+    # The time and the random value make every token new, so a later preview cannot renew an old one.
+    def save_preview(config)
+      items = movable(parse(mole_list))
+      heading = JSON.generate("previewed_at" => @clock.call.getutc.iso8601, "nonce" => SecureRandom.hex(8))
+      text = "[\n#{[heading, *items.map { |item| JSON.generate(item.to_h) }].join(",\n")}\n]\n"
+      config.atomic_write(approval_path, text, 0o600)
+      {
+        "status" => "complete",
+        "items" => items.length,
+        "reclaimable_bytes" => bytes(items),
+        "unknown_sizes" => unknown_sizes(items),
+        "sections" => items.group_by(&:section).map { |name, group| { "name" => name, "items" => group.length, "bytes" => bytes(group) } },
+        "token" => Digest::SHA256.hexdigest(text)
+      }
+    end
+
+    def move_approved(token)
+      text = File.binread(approval_path)
+      heading, *rows = JSON.parse(text) if Digest::SHA256.hexdigest(text) == token
+      fresh = heading && (@clock.call - Time.iso8601(heading.fetch("previewed_at"))).between?(-1, LIST_SECONDS)
+      raise InternalError, "disk preview expired; run ai-env-optimizer disk again" unless fresh
+
+      approved = rows.map { |row| Item.new(*row.values_at(*Item.members.map(&:to_s))) }
       items = movable(approved)
       raise InternalError, "nothing in the preview can be moved" if items.empty?
 
@@ -86,14 +110,12 @@ module AIOptimizer
         remove_empty_folders(destination)
         raise InternalError, "macOS did not allow any item to be moved; nothing changed"
       end
-      File.delete(approval_path) # it holds private paths and has served its purpose
+      FileUtils.rm_f(approval_path) # it holds private paths and has served its purpose
       {
         "status" => "moved_to_trash", "trash_folder" => folder, "moved_items" => moved.length,
-        "moved_bytes" => bytes(moved), "skipped_items" => approved.length - moved.length
+        "moved_bytes" => bytes(moved), "unknown_sizes" => unknown_sizes(moved), "skipped_items" => approved.length - moved.length
       }
     end
-
-    private
 
     def trash
       File.join(@home, ".Trash")
@@ -105,6 +127,10 @@ module AIOptimizer
 
     def bytes(items)
       items.map(&:bytes).compact.sum
+    end
+
+    def unknown_sizes(items)
+      items.count { |item| item.bytes.nil? }
     end
 
     def mole_list
@@ -187,8 +213,11 @@ module AIOptimizer
       # Compared by identity, because names can differ in letter case on a Mac volume.
       kept = StorageWalk.identities(protected_paths)
       holders = StorageWalk.identities(protected_paths.flat_map { |path| ancestors(path) })
-      links.each { |targets, _name| targets.each { |target| holders[target] = true } }
-      device = File.stat(trash).dev
+      links.map(&:first).each do |target, *above|
+        kept[target] = true if target
+        above.each { |folder| holders[folder] = true }
+      end
+      device = File.stat(@home).dev
       chosen = {}
       items.sort_by { |item| item.path.length }.select do |item|
         next false unless item.path == File.expand_path(item.path) && item.path.start_with?(@home + File::SEPARATOR)
@@ -200,8 +229,6 @@ module AIOptimizer
         item.dev, item.ino = own
         chosen[own] = true
       end
-    rescue Errno::ENOENT, Errno::EACCES, Errno::EPERM
-      raise InternalError, "the Trash could not be found"
     end
 
     def ancestors(path)

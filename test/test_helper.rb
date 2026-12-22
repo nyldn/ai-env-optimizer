@@ -35,7 +35,8 @@ module TestSupport
         result[:stdout],
         result[:stderr],
         result.fetch(:timed_out, false),
-        result.fetch(:duration, 0.01)
+        result.fetch(:duration, 0.01),
+        result.fetch(:incomplete, false)
       )
     end
   end

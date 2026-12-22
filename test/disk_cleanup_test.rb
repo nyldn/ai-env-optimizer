@@ -133,7 +133,7 @@ class DiskCleanupTest < Minitest::Test
       assert_equal [3, 4_500_000], preview.values_at("items", "reclaimable_bytes")
       approved = File.join(home, "data", AIOptimizer::DiskCleanup::APPROVAL_LIST)
       assert_equal 0o600, File.stat(approved).mode & 0o777
-      assert_equal [gone, kept, replaced], JSON.parse(File.read(approved)).map { |row| row.fetch("path") }.sort
+      assert_equal [gone, kept, replaced], JSON.parse(File.read(approved)).drop(1).map { |row| row.fetch("path") }.sort
 
       folder(home, "Library", "Caches", "late")
       File.rename(gone, File.join(home, "elsewhere"))
@@ -171,8 +171,53 @@ class DiskCleanupTest < Minitest::Test
       holder = File.dirname(folder(home, "Library", "Caches", "holder", "worktree"))
       FileUtils.mkdir_p(File.join(home, ".codex", "worktrees", "deep"))
       File.symlink(File.join(holder, "worktree"), File.join(home, ".codex", "worktrees", "deep", "linked"))
-      paths = [File.join(home, "Library", "Caches", "alias", "cache"), holder, File.join(holder, "worktree")]
+      paths = [File.join(home, "Library", "Caches", "alias", "cache"), holder, File.join(holder, "worktree"), File.join(holder, "worktree", "file")]
       assert_equal 0, cleanup(home, FakeMole.new(home, list(paths))).preview.fetch("items")
+    end
+  end
+
+  def test_a_later_preview_of_the_same_items_does_not_renew_a_token
+    with_home do |home|
+      mole = FakeMole.new(home, list([folder(home, "Library", "Caches", "example")]))
+      token = cleanup(home, mole, clock: -> { Time.at(1_800_000_000) }).preview.fetch("token")
+      later = cleanup(home, mole, clock: -> { Time.at(1_800_000_000) })
+      renewed = later.preview.fetch("token")
+      assert_includes assert_raises(AIOptimizer::InternalError) { later.apply(token) }.message, "expired"
+      assert_equal 1, later.apply(renewed).fetch("moved_items")
+    end
+  end
+
+  def test_two_runs_at_once_are_refused
+    with_home do |home|
+      cache = folder(home, "Library", "Caches", "example")
+      mole = FakeMole.new(home, list([cache]))
+      second = nil
+      mole.define_singleton_method(:write) do |text|
+        super(text)
+        second ||= begin
+          AIOptimizer::DiskCleanup.new(home: home, data_dir: File.join(home, "data"), runner: self, executable: "/opt/mole").preview
+        rescue AIOptimizer::InternalError => error
+          error.message
+        end
+      end
+      assert_equal 1, cleanup(home, mole).preview.fetch("items")
+      assert_includes second, "is running"
+    end
+  end
+
+  def test_the_saved_list_is_private_and_the_result_is_reported_when_it_cannot_be_removed
+    with_home do |home|
+      data = File.join(home, "data")
+      Dir.mkdir(data)
+      assert system("/bin/chmod", "+a", "everyone allow read,file_inherit", data)
+      disk = cleanup(home, FakeMole.new(home, list([folder(home, "Library", "Caches", "example")])))
+      token = disk.preview.fetch("token")
+      listing, = Open3.capture2("/bin/ls", "-le", File.join(data, AIOptimizer::DiskCleanup::APPROVAL_LIST))
+      refute_includes listing, "allow"
+      File.chmod(0o500, data)
+      assert_equal 1, disk.apply(token).fetch("moved_items")
+    ensure
+      File.chmod(0o700, data)
     end
   end
 

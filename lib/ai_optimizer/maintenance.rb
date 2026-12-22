@@ -9,7 +9,7 @@ module AIOptimizer
     RECEIPT_KEYS = %w[schema_version product compatibility generated_at status exit_code summary storage disk problems changes reason].freeze
     RECEIPT_EXIT_CODES = { "passed" => 0, "failed" => 1, "unknown" => 3, "skipped_outside_window" => 0 }.freeze
     STORAGE_KEYS = %w[allocated_bytes protected_bytes reclaimable_bytes unknown_sources].freeze
-    DISK_KEYS = %w[status items reclaimable_bytes checked_at].freeze
+    DISK_KEYS = %w[status items reclaimable_bytes unknown_sizes checked_at].freeze
     DISK_WARNING_BYTES = 5 * 1000**3
     DISK_PREVIEW_SECONDS = 13 * 43_200 # half a day less than a week, so the weekday stays the same
     HISTORY_DAYS = 30
@@ -200,7 +200,7 @@ module AIOptimizer
       hidden = report.findings.flat_map(&:unchecked)
       hidden << "storage.size" if problems.key?("storage.unknown_sources")
       hidden.push("storage.size", "storage.unknown_sources") if problems.key?("storage.inventory")
-      hidden << "disk.reclaimable" if problems.key?("disk.preview")
+      hidden << "disk.reclaimable" if problems.key?("disk.preview") || (receipt["disk"] || {}).fetch("unknown_sizes", 0).positive?
       still_open = previous.select { |id, _status| !checked.include?(id) && id.start_with?(*hidden) }
       current = still_open.merge(problems)
       receipt.merge("problems" => current, "changes" => changes_between(previous, current))
@@ -283,7 +283,7 @@ module AIOptimizer
       end
       preview = @disk.call
       { "status" => "complete", "items" => preview.fetch("items"),
-        "reclaimable_bytes" => preview.fetch("reclaimable_bytes"), "checked_at" => time.getutc.iso8601 }
+        "reclaimable_bytes" => preview.fetch("reclaimable_bytes"), "unknown_sizes" => preview.fetch("unknown_sizes"), "checked_at" => time.getutc.iso8601 }
     rescue StandardError
       { "status" => "unknown", "checked_at" => time.getutc.iso8601 }
     end

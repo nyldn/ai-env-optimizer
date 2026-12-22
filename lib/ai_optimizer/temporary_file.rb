@@ -14,6 +14,9 @@ module AIOptimizer
       file = File.open(path, File::WRONLY | File::CREAT | File::EXCL, mode)
       begin
         file.chmod(mode)
+        # An access list inherited from the folder could let another account read the file.
+        raise Errno::EPERM unless system("/bin/chmod", "-N", path)
+
         file.write(content)
         file.flush
         file.fsync
