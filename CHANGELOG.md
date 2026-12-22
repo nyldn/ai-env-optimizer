@@ -3,7 +3,7 @@
 All notable changes are documented here. AI Environment Optimizer follows semantic
 versioning.
 
-## Unreleased
+## 0.4.0 - 2026-12-21
 
 - Count each Codex MCP server once instead of also counting its nested tables,
   and split the Claude Code count into user, project, and `settings.json` scope.
