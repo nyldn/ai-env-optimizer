@@ -94,15 +94,40 @@ class StorageSourceTest < Minitest::Test
   def test_other_profiles_are_found_by_marker_and_protected
     in_tmpdir do |home|
       { ".claude-private" => ".claude.json", ".codex-private" => "config.toml",
-        ".claude-mem" => ".claude.json", ".claude-unrelated" => "notes.txt" }.each do |name, marker|
+        ".codex-signed-in" => "auth.json", ".claude-mem" => ".claude.json", ".claude-unrelated" => "notes.txt" }.each do |name, marker|
         FileUtils.mkdir_p(File.join(home, name))
         File.write(File.join(home, name, marker), "{}")
       end
       File.symlink(File.join(home, ".claude-private"), File.join(home, ".claude-linked"))
 
       profiles = catalog_for(home).sources.select { |source| source.id.include?("profile") }
-      assert_equal %w[claude.profile_1 codex.profile_1], profiles.map(&:id).sort
+      assert_equal %w[claude.profile_1 codex.profile_1 codex.profile_2], profiles.map(&:id).sort
       assert profiles.none?(&:cleanup_eligible?)
+    end
+  end
+
+  def test_data_directory_inside_a_profile_does_not_break_the_catalog
+    in_tmpdir do |home|
+      profile = File.join(home, ".claude-work")
+      FileUtils.mkdir_p(File.join(profile, "optimizer", "logs"))
+      File.write(File.join(profile, ".claude.json"), "{}")
+      File.write(File.join(profile, "optimizer", "logs", "run.log"), "x")
+      data_dir = File.join(profile, "optimizer")
+      sources = AIOptimizer::StorageCatalog.new(home: home, data_dir: data_dir).sources
+      measured = AIOptimizer::StorageScanner.new(sources: sources, home: home, data_dir: data_dir).scan
+      files = measured.map { |item| [item.fetch("id"), item.fetch("file_count")] }.to_h
+
+      assert_equal 1, files.fetch("product.logs")
+      assert_equal 1, files.fetch("claude.profile_1")
+    end
+  end
+
+  def test_home_that_cannot_be_listed_does_not_break_the_catalog
+    in_tmpdir do |home|
+      File.chmod(0o311, home)
+      assert catalog_for(home).sources.any?
+    ensure
+      File.chmod(0o700, home)
     end
   end
 end

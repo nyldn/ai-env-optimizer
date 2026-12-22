@@ -29,7 +29,7 @@ module AIOptimizer
       ["codex.unclassified", "codex", :home, [".codex"], "unclassified", false, []],
       ["claude_mem.unclassified", "claude-mem", :home, [".claude-mem"], "unclassified", false, []]
     ].freeze
-    PROFILE_MARKERS = { "claude" => ".claude.json", "codex" => "config.toml" }.freeze
+    PROFILE_MARKERS = { "claude" => %w[.claude.json], "codex" => %w[config.toml auth.json] }.freeze
 
     attr_reader :home, :data_dir, :sources
 
@@ -61,15 +61,19 @@ module AIOptimizer
 
     # Extra profiles are numbered because their directory names can be private.
     def profile_definitions
-      entries = Dir.exist?(home) ? Dir.children(home).sort : []
-      PROFILE_MARKERS.flat_map do |provider, marker|
+      entries = begin
+        Dir.children(home).sort
+      rescue SystemCallError
+        []
+      end
+      PROFILE_MARKERS.flat_map do |provider, markers|
         profiles = entries.select do |name|
           path = File.join(home, name)
           name.start_with?(".#{provider}-") && name != ".claude-mem" &&
-            !File.symlink?(path) && File.file?(File.join(path, marker))
+            !File.symlink?(path) && markers.any? { |marker| File.file?(File.join(path, marker)) }
         end
         profiles.each_with_index.map do |name, index|
-          ["#{provider}.profile_#{index + 1}", provider, :home, [name], "historical", false, []]
+          ["#{provider}.profile_#{index + 1}", provider, :home, [name], "unclassified", false, []]
         end
       end
     end

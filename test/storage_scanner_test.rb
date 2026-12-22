@@ -154,4 +154,15 @@ class StorageScannerTest < Minitest::Test
       assert_equal 1, measurement.fetch("file_count")
     end
   end
+
+  def test_hard_links_across_sources_are_counted_once
+    in_tmpdir do |home|
+      %w[first second].each { |name| FileUtils.mkdir_p(File.join(home, name)) }
+      File.write(File.join(home, "first", "file"), "x" * 8_192)
+      File.link(File.join(home, "first", "file"), File.join(home, "second", "file"))
+      sources = %w[first second].map { |name| source(components: [name]) }
+
+      assert_equal [1, 0], scan(home, sources).map { |item| item.fetch("file_count") }
+    end
+  end
 end

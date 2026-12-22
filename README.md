@@ -131,8 +131,8 @@ ai-env-optimizer storage --json
 
 It reports aggregate allocated, protected, and potentially reclaimable bytes
 for known Claude, Codex, Claude-Mem, and product-owned locations.
-It also counts additional `~/.claude-*` and `~/.codex-*` profiles, numbered so
-their names stay private, and an unclassified total for provider data the
+It also counts additional `~/.claude-*` and `~/.codex-*` profiles that contain
+their provider's configuration or login file, numbered so their names stay private, and an unclassified total for provider data the
 catalog does not recognize. Both are always protected.
 Sessions, transcripts, memories, worktrees, and active plugin state are protected
 and are never cleanup candidates. Inventory and preview do not write files.

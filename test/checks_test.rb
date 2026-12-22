@@ -334,7 +334,7 @@ class ChecksTest < Minitest::Test
 
       inventory = finding_for(dir, "skills.inventory")
       assert_equal "info", inventory.status
-      assert_includes inventory.detail, "1 linked to one file, 1 identical copies, 0 with different content"
+      assert_includes inventory.detail, "1 linked to one file, 1 with matching SKILL.md, 0 with different SKILL.md"
       assert_nil finding_for(dir, "skills.divergent_copies")
 
       [".claude", ".codex"].each { |root| write_skill(dir, root, "private-drift", root) }
@@ -379,6 +379,18 @@ class ChecksTest < Minitest::Test
 
       assert_equal "warn", finding_for(dir, "mcp.claude.parse").status
       assert finding_for(dir, "mcp.codex.configured")
+    end
+  end
+
+  def test_codex_configuration_is_read_as_utf8_in_any_locale
+    in_tmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, ".codex"))
+      File.write(File.join(dir, ".codex", "config.toml"), "# caf\u00e9\n[mcp_servers.alpha]\n")
+      cli = File.expand_path("../bin/ai-env-optimizer", __dir__)
+      environment = { "HOME" => dir, "LC_ALL" => "C", "PATH" => "/usr/bin:/bin" }
+      output, = Open3.capture2(environment, cli, "doctor", "--json")
+
+      assert_includes output, "mcp.codex.configured"
     end
   end
 end

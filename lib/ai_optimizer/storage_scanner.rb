@@ -22,12 +22,13 @@ module AIOptimizer
     end
 
     def scan
-      sources.map { |source| measure(source) }.freeze
+      seen = Set.new
+      sources.map { |source| measure(source, seen) }.freeze
     end
 
     private
 
-    def measure(source)
+    def measure(source, seen)
       return empty_measurement(source, "unknown") if source.symlinked_component?(home: home, data_dir: data_dir)
 
       path = source.resolve(home: home, data_dir: data_dir)
@@ -37,7 +38,6 @@ module AIOptimizer
       file_count = 0
       directory_count = 0
       buckets = empty_buckets
-      seen = Set.new
       excluded = source.unclassified? ? classified_paths : []
 
       Find.find(path) do |entry|

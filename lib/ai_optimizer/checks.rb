@@ -248,7 +248,8 @@ module AIOptimizer
       return [0, nil] unless File.file?(path)
       raise ConfigError, "symlinked Codex configuration" if File.symlink?(path)
 
-      names = File.foreach(path).map do |line|
+      # shortcut: counts [mcp_servers.NAME] tables only, use a TOML parser if inline servers need counting.
+      names = File.foreach(path, encoding: "UTF-8").map do |line|
         line[/^\s*\[mcp_servers\.("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)[.\]]/, 1]
       end
       [names.compact.map { |name| name.delete("\"'") }.uniq.length, nil]
@@ -310,7 +311,7 @@ module AIOptimizer
       end
       shared = files.group_by { |file| File.basename(File.dirname(file)) }.values.select { |matches| matches.length > 1 }
       linked, copied = shared.partition { |matches| matches.map { |file| File.realpath(file) }.uniq.length == 1 }
-      divergent = copied.count { |matches| matches.map { |file| content_digest(file) }.uniq.length > 1 }
+      divergent = copied.count { |matches| matches.map { |file| content_digest(file) }.compact.uniq.length > 1 }
       status = if invalid.positive?
                  "warn"
                elsif shared.any?
@@ -322,8 +323,8 @@ module AIOptimizer
         id: "skills.inventory", category: "skills", status: status,
         message: "Skill inventory inspected",
         detail: "#{files.length} skills, #{shared.length} names shared across tool roots " \
-          "(#{linked.length} linked to one file, #{copied.length - divergent} identical copies, " \
-          "#{divergent} with different content), #{invalid} invalid frontmatter files",
+          "(#{linked.length} linked to one file, #{copied.length - divergent} with matching SKILL.md, " \
+          "#{divergent} with different SKILL.md), #{invalid} invalid frontmatter files",
         remediation: invalid.positive? ? "Fix invalid SKILL.md frontmatter before using those skills." : nil,
         required: false, affects: ["claude", "codex"]
       )]
