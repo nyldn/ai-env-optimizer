@@ -470,4 +470,146 @@ class CLITest < Minitest::Test
       refute_includes stdout, "--apply"
     end
   end
+
+  def test_report_shows_changes_since_the_previous_run
+    in_tmpdir do |dir|
+      reports = File.join(dir, "reports")
+      FileUtils.mkdir_p(reports)
+      receipt = { "schema_version" => 1, "product" => "ai-env-optimizer", "summary" => {},
+                  "status" => "passed", "generated_at" => "2026-08-24T01:00:00Z", "exit_code" => 0,
+                  "problems" => { "a.new" => "warn" }, "changes" => { "new" => ["a.new"], "worsened" => [], "resolved" => ["a.gone"] } }
+      environment = { "HOME" => dir, "AI_ENV_OPTIMIZER_DATA_DIR" => dir }
+      File.write(File.join(reports, "latest-run.json"), JSON.generate(receipt))
+      stdout, = run_cli("report", env: environment)
+      assert_includes stdout, "Open problems: a.new (warn)"
+      assert_includes stdout, "New: a.new"
+      assert_includes stdout, "Worse: none"
+      assert_includes stdout, "Resolved: a.gone"
+
+      [{ "problems" => { "/Users/private" => "warn" } }, { "problems" => { "a.new" => "private" } }, { "problems" => [] },
+       { "changes" => { "new" => ["/Users/private"], "worsened" => [], "resolved" => [] } }, { "reason" => "/Users/private" }, { "changes" => { "new" => [] } }].each do |damage|
+        File.write(File.join(reports, "latest-run.json"), JSON.generate(receipt.merge(damage)))
+        stdout, stderr, status = run_cli("report", env: environment)
+        assert_equal 3, status.exitstatus, damage.inspect
+        refute_includes stdout + stderr, "private"
+      end
+
+      File.write(File.join(reports, "latest-run.json"), JSON.generate(receipt.reject { |key, _| %w[problems changes].include?(key) }))
+      stdout, _stderr, status = run_cli("report", env: environment)
+      assert status.success?
+      refute_includes stdout, "New:"
+    end
+  end
+
+  def test_report_keeps_showing_the_last_completed_run_after_a_skipped_one
+    in_tmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "reports", "history"))
+      receipt = { "schema_version" => 1, "product" => "ai-env-optimizer", "summary" => {}, "exit_code" => 0 }
+      completed = receipt.merge("status" => "passed", "generated_at" => "2026-08-24T01:00:00Z",
+                                "storage" => { "status" => "warning", "unknown_sources" => 2 },
+                                "problems" => { "a.open" => "warn" }, "changes" => nil)
+      skipped = receipt.merge("status" => "skipped_outside_window", "generated_at" => "2026-08-24T12:00:00Z")
+      File.write(File.join(dir, "reports", "history", "run-20260824T010000Z.json"), JSON.generate(completed))
+      File.write(File.join(dir, "reports", "latest-run.json"), JSON.generate(skipped))
+      environment = { "HOME" => dir, "AI_ENV_OPTIMIZER_DATA_DIR" => dir }
+
+      stdout, = run_cli("report", env: environment)
+      assert_includes stdout, "Latest maintenance: skipped_outside_window"
+      assert_includes stdout, "Last completed run: 2026-08-24T01:00:00Z, passed\nStorage: warning, 2 unknown locations"
+      assert_includes stdout, "Open problems: a.open (warn)"
+      stdout, = run_cli("report", "--json", env: environment)
+      assert_equal skipped.merge("last_completed" => completed), JSON.parse(stdout)
+
+      incomplete = skipped.merge("status" => "unknown", "exit_code" => 3, "reason" => "Errno::EACCES")
+      File.write(File.join(dir, "reports", "latest-run.json"), JSON.generate(incomplete))
+      stdout, _stderr, status = run_cli("report", env: environment)
+      assert_equal 3, status.exitstatus
+      assert_includes stdout, "Reason: Errno::EACCES\nLast completed run: 2026-08-24T01:00:00Z, passed"
+
+      File.write(File.join(dir, "reports", "latest-run.json"), JSON.generate(skipped))
+      File.chmod(0, File.join(dir, "reports", "history"))
+      stdout, _stderr, status = run_cli("report", env: environment)
+      json = JSON.parse(run_cli("report", "--json", env: environment).first)
+      File.chmod(0o700, File.join(dir, "reports", "history"))
+      assert_equal 0, status.exitstatus
+      assert_includes stdout, "Latest maintenance: skipped_outside_window"
+      assert_includes stdout, "Last completed run: the stored receipts could not be read"
+      assert_equal skipped.merge("last_completed_unreadable" => true), json
+
+      # A completed 0.4.0 run is newer than the history that 0.5.0 left behind.
+      File.write(File.join(dir, "reports", "latest-run.json"), JSON.generate(skipped.merge("status" => "passed")))
+      refute_includes run_cli("report", env: environment).first, "Last completed run"
+    end
+  end
+
+  def evening_cli(home, notices, data_dir: File.join(home, "data"))
+    cli = AIOptimizer::CLI.new(stdout: StringIO.new, stderr: StringIO.new,
+                               env: { "HOME" => home, "PATH" => "/usr/bin:/bin", "AI_ENV_OPTIMIZER_DATA_DIR" => data_dir })
+    cli.define_singleton_method(:send_notification) { |message| notices << message }
+    cli
+  end
+
+  def test_evening_run_finds_user_tools_and_notifies_when_one_disappears
+    in_tmpdir do |home|
+      tool = File.join(home, ".local", "bin", "graphify")
+      FileUtils.mkdir_p(File.dirname(tool))
+      File.write(tool, "#!/usr/bin/env graph-runtime\n")
+      File.write(File.join(File.dirname(tool), "graph-runtime"), "#!/bin/sh\necho graphify 1.0\n")
+      File.chmod(0o755, tool, File.join(File.dirname(tool), "graph-runtime"))
+      notices = []
+      reports = AIOptimizer::Scheduler.stub(:inside_window?, true) do
+        Array.new(2) do |run|
+          File.delete(tool) if run == 1
+          Time.stub(:now, Time.at(1_800_000_000 + run)) { evening_cli(home, notices).run(["run-maintenance"]) }
+          JSON.parse(File.read(File.join(home, "data", "reports", "latest-run.json")))
+        end
+      end
+
+      refute reports.first.fetch("problems").key?("tools.graphify.present")
+      assert_equal ["tools.graphify.present"], reports.last.fetch("changes").fetch("new")
+      assert_equal ["New: tools.graphify.present. Run ai-env-optimizer report."], notices
+    end
+  end
+
+  def test_evening_run_that_cannot_start_or_save_notifies_once
+    in_tmpdir do |home|
+      unowned = File.join(home, "unowned")
+      FileUtils.mkdir_p(unowned)
+      File.write(File.join(unowned, "notes"), "private")
+      notices = []
+      assert_raises(AIOptimizer::OwnershipError) { evening_cli(home, notices, data_dir: unowned).run(["run-maintenance"]) }
+      assert_equal 1, notices.length
+      assert_includes notices.first, "could not complete"
+      refute_includes notices.first, home
+    end
+  end
+
+  def test_notification_text_is_an_argument_of_a_valid_script
+    runner = Object.new
+    calls = []
+    runner.define_singleton_method(:run) { |argv, **_options| calls << argv }
+    AIOptimizer::CommandRunner.stub(:new, runner) do
+      AIOptimizer::CLI.new(stdout: StringIO.new, stderr: StringIO.new, env: { "HOME" => Dir.home }).send(:send_notification, "New: a.new.")
+    end
+    program, *script, message = calls.fetch(0)
+    assert_equal ["/usr/bin/osascript", "New: a.new."], [program, message]
+    in_tmpdir { |dir| assert system("/usr/bin/osacompile", "-o", File.join(dir, "check.scpt"), *script) }
+  end
+
+  def test_scheduled_maintenance_searches_user_tool_directories
+    in_tmpdir do |dir|
+      bin = File.join(dir, ".local", "bin")
+      FileUtils.mkdir_p(bin)
+      File.write(File.join(bin, "graphify"), "#!/usr/bin/env graph-runtime\n")
+      File.write(File.join(bin, "graph-runtime"), "#!/bin/sh\necho graphify 1.0\n")
+      File.chmod(0o755, *%w[graphify graph-runtime].map { |name| File.join(bin, name) })
+      cli = AIOptimizer::CLI.new(stdout: StringIO.new, stderr: StringIO.new,
+                                 env: { "HOME" => dir, "PATH" => "/usr/bin:/bin", "AI_ENV_OPTIMIZER_DATA_DIR" => dir })
+
+      assert_empty cli.send(:build_context, nil).executable_paths("graphify")
+      context = cli.send(:build_context, nil, path: cli.send(:maintenance_path))
+      assert_equal File.join(bin, "graphify"), context.executable_paths("graphify").first
+      assert_equal "graphify 1.0\n", context.runner.run([File.join(bin, "graphify"), "--version"]).stdout
+    end
+  end
 end

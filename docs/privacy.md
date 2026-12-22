@@ -45,10 +45,13 @@ finding.
 cleanup preview do not write either.
 `setup`, `schedule`, and `unschedule` write or remove only AI Environment
 Optimizer-owned files and the documented launchd label.
-Scheduled maintenance writes one local run receipt after the execution-time
-evening guard. Configuration, receipts, and scheduler logs use owner-only
-permissions. Its fixed maintenance launcher is also owner-only and uses only
-the shell-quoted absolute executable path written by the explicit `schedule`
+Scheduled maintenance replaces one local latest-run receipt after the execution-time
+evening guard, keeps a copy of each completed one for 30 days (the newest until another
+run completes), and may show a local macOS
+notification containing only public finding IDs. An incomplete run records the
+class of the error, never its message. Configuration, receipts, and scheduler
+logs use owner-only permissions. Its fixed maintenance launcher is also
+owner-only and uses only the shell-quoted absolute executable path written by the explicit `schedule`
 command. That path does not appear in the launchd plist.
 
 AI Environment Optimizer refuses to claim a nonempty Application Support directory unless
@@ -77,4 +80,6 @@ running as the same macOS user.
 Before cleanup, links in protected folders are checked for ones that lead into a
 cache, but links found behind those links are not followed. Data stored in a
 provider's cache and reached only through two or more links can therefore be moved,
-and stays recoverable from Trash.
+and stays recoverable from Trash. A link to a folder that contains the cache, such as
+one to `~/.codex` itself, does not mark the cache as protected. An additional profile whose own cache folder is
+a link to the default cache shares that cache, which is then cleaned like any other.

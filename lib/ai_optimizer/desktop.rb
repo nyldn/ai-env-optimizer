@@ -74,6 +74,7 @@ module AIOptimizer
   end
 
   class DesktopCheck
+    ID_PREFIXES = %w[desktop. mcp.claude_desktop.].freeze
     CLAUDE_DOC = "https://code.claude.com/docs/en/desktop"
     CODEX_DOC = "https://learn.chatgpt.com/docs/extend/mcp"
 
@@ -170,7 +171,7 @@ module AIOptimizer
         message: "Manual Claude Desktop MCP configuration could not be inspected",
         detail: "The file is invalid, too large, unreadable, or unsafe to follow; configuration contents were omitted.",
         remediation: "Inspect Claude Desktop Settings and validate its manual MCP configuration locally. Do not paste credentials into reports.",
-        required: false, affects: ["claude"], links: [CLAUDE_DOC]
+        required: false, affects: ["claude"], links: [CLAUDE_DOC], unchecked: ["mcp.claude_desktop.configured"]
       )
     end
   end

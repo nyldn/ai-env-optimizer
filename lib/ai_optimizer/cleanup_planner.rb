@@ -162,9 +162,13 @@ module AIOptimizer
 
     def protected_links
       @protected_links ||= begin
+        if sources.any?(&:unavailable?)
+          raise OwnershipError, "the home folder could not be listed, so protected profiles may have been missed"
+        end
+
         paths = sources.reject(&:unclassified?).map { |other| other.resolve(home: home, data_dir: data_dir) }
         classified = StorageWalk.identities(paths)
-        sources.reject { |other| other.cleanup_eligible? || other.unavailable? }.flat_map do |other|
+        sources.reject(&:cleanup_eligible?).flat_map do |other|
           links = []
           root = other.resolve(home: home, data_dir: data_dir)
           # shortcut: links found inside are not followed further; upgrade if data is kept behind two of them.

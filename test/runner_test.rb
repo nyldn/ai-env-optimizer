@@ -3,6 +3,22 @@
 require_relative "test_helper"
 
 class RunnerTest < Minitest::Test
+  def test_a_script_never_finds_its_interpreter_in_the_current_folder
+    in_tmpdir do |dir|
+      tool = File.join(dir, "tool")
+      File.write(tool, "#!/usr/bin/env local-runtime\n")
+      File.write(File.join(dir, "local-runtime"), "#!/bin/sh\necho ran\n")
+      File.chmod(0o755, tool, File.join(dir, "local-runtime"))
+      Dir.chdir(dir) do
+        assert_includes AIOptimizer::CommandRunner.new(path: "/usr/bin:/bin:#{dir}").run([tool]).stdout, "ran"
+        assert_includes AIOptimizer::CommandRunner.new(home: dir, path: "/usr/bin:/bin:~/").run([tool]).stdout, "ran"
+        [".:/usr/bin:/bin", "/usr/bin::/bin", "", "."].each do |path|
+          refute AIOptimizer::CommandRunner.new(path: path).run([tool]).success?, path
+        end
+      end
+    end
+  end
+
   def test_records_only_executable_basename
     result = AIOptimizer::CommandRunner.new.run(["/usr/bin/printf", "%s", "secret-argument"])
 

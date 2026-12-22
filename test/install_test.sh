@@ -154,6 +154,9 @@ env AI_ENV_OPTIMIZER_DATA_DIR="$SAFE_DATA" "$TEST_ROOT/safe-bin/ai-env-optimizer
 mkdir -p "$SAFE_DATA/sessions" "$SAFE_DATA/reports"
 printf 'keep\n' > "$SAFE_DATA/sessions/mine"
 printf '{}\n' > "$SAFE_DATA/reports/latest-run.json"
+RECEIPT='{"schema_version":1,"product":"ai-env-optimizer","generated_at":"2026-08-01T01:00:00Z","status":"passed","exit_code":0,"summary":{},"problems":{},"changes":null}'
+mkdir -p "$SAFE_DATA/reports/history"
+printf '%s\n' "$RECEIPT" > "$SAFE_DATA/reports/history/run-20260801T010000Z.json"
 chmod -x "$SAFE_ROOT/bin/ai-env-optimizer"
 mkdir -p "$TEST_ROOT/orphan-agents"
 printf 'x\n' > "$TEST_ROOT/orphan-agents/io.github.nyldn.ai-optimizer.daily.plist"
@@ -177,12 +180,18 @@ printf '#!/bin/sh\nkill -TERM $PPID\nexit 0\n' > "$SHIM_DIR/ln"
 # Only launchers with a generated name and the generated content are removed.
 mkdir -p "$TEST_ROOT/term-data/bin"
 printf '{"owner": "ai-env-optimizer"}\n' > "$TEST_ROOT/term-data/state-manifest.json"
+mkdir -p "$TEST_ROOT/term-data/reports/history"
+printf 'keep\n' > "$TEST_ROOT/term-data/reports/history/run-notes.json"
+printf '%s\n' "$RECEIPT" > "$TEST_ROOT/term-data/reports/history/run-20260801T010000Z.json"
+printf 'keep\n' > "$TEST_ROOT/term-data/reports/history/run-20260802T010000Z.json"
+printf '%s\n' "${RECEIPT%\}},\"note\":\"mine\"}" > "$TEST_ROOT/term-data/reports/history/run-20260803T010000Z.json"
 printf 'keep\n' > "$TEST_ROOT/term-data/bin/ai-optimizer-maintenance-v1-notes"
 printf 'keep\n' > "$TEST_ROOT/term-data/bin/ai-optimizer-maintenance-v1-ffffffffffff"
 printf "#!/bin/sh\nexec '/opt/ai-optimizer' run-maintenance\n" > "$TEST_ROOT/term-data/bin/ai-optimizer-maintenance-v1-0123456789ab"
 printf '#!/bin/sh\nexec "$AI_OPTIMIZER_EXECUTABLE" run-maintenance\n' > "$TEST_ROOT/term-data/bin/ai-optimizer-maintenance"
 uninstall_from "$TERM_ROOT" "$TEST_ROOT/term-bin" "$TEST_ROOT/term-data" "$TEST_ROOT/no-agents" || fail "uninstall failed"
 [ "$(ls "$TEST_ROOT/term-data/bin" | tr '\n' ' ')" = "ai-optimizer-maintenance-v1-ffffffffffff ai-optimizer-maintenance-v1-notes " ] || fail "uninstall removed the wrong launcher files"
+[ "$(ls "$TEST_ROOT/term-data/reports/history" | tr '\n' ' ')" = "run-20260802T010000Z.json run-20260803T010000Z.json run-notes.json " ] || fail "uninstall removed the wrong receipts"
 
 # A symlinked install or data folder is refused however its path is written.
 LINK_ROOT="$TEST_ROOT/link-target"

@@ -5,10 +5,12 @@ module AIOptimizer
     STATUSES = %w[pass warn fail info skip unknown].freeze
 
     attr_reader :id, :category, :status, :message, :detail, :remediation,
-                :required, :affects, :links
+                :required, :affects, :links, :unchecked
 
+    # unchecked lists the IDs, or the starts of IDs, of findings that this one kept from being
+    # checked, so that their absence is not read as a repair. It is not part of the report.
     def initialize(id:, category:, status:, message:, detail: nil,
-                   remediation: nil, required: false, affects: [], links: [])
+                   remediation: nil, required: false, affects: [], links: [], unchecked: [])
       raise ArgumentError, "finding id must not be empty" if id.to_s.empty?
       raise ArgumentError, "finding category must not be empty" if category.to_s.empty?
       raise ArgumentError, "invalid finding status: #{status}" unless STATUSES.include?(status.to_s)
@@ -23,6 +25,7 @@ module AIOptimizer
       @required = !!required
       @affects = Array(affects).map(&:to_s).freeze
       @links = Array(links).map(&:to_s).freeze
+      @unchecked = Array(unchecked).map(&:to_s).freeze
       freeze
     end
 
