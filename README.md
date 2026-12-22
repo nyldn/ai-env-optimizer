@@ -215,12 +215,14 @@ ai-env-optimizer setup --unattended --weekly-disk-preview
 ```
 
 `--unattended` makes `host.restart` warn when the Mac sleeps on AC power, stays off after a
-power failure, or restarts by itself for macOS updates, and say `unknown` when one of these
-cannot be read. It changes no setting. FileVault
+power failure, or restarts by itself for macOS updates, and say `unknown` when the sleep or
+update setting cannot be read. Laptops do not report the power failure setting, which the
+finding then says. It changes no setting. FileVault
 and automatic login are reported but never warned about, because turning FileVault off to
 avoid a manual unlock is your decision. `--weekly-disk-preview` adds the disk preview to one
 evening run a week and reports `disk.reclaimable` when about 5 GB or more can go. Nothing is
-moved until you run `disk` and approve its list. Use `--no-unattended` and
+moved until you run `disk` and approve its list. The totals stay in the reports until the
+next weekly preview, also after you moved the items. Use `--no-unattended` and
 `--no-weekly-disk-preview` to turn them off.
 
 Three more checks run on every Mac:
@@ -228,7 +230,8 @@ Three more checks run on every Mac:
 - `billing.api_keys` warns when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or
   `CODEX_API_KEY` is set where it replaces your subscription login. It looks at the
   current environment, launch agents, and your user settings for Claude Code and
-  Antigravity, not at project settings, shell profiles, or scripts.
+  Antigravity, not at project settings, shell profiles, or scripts. A blank value counts
+  only in a launch agent, because values there are never read.
 - `host.background_jobs` warns when a job in `~/Library/LaunchAgents` ended with an error
   and is not running. For this product's own evening job, use `report`.
 - `host.credential_files` warns when the mode or access list of a Claude, Codex, or Gemini

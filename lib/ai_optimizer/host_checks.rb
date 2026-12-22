@@ -25,6 +25,8 @@ module AIOptimizer
 
         Agent.new(label&.first, extract(path, "EnvironmentVariables"))
       end.compact
+    rescue SystemCallError
+      [Agent.new(nil, nil)] # the folder itself
     end
 
     private
@@ -230,7 +232,7 @@ module AIOptimizer
         id: "host.background_jobs", category: "host", status: status,
         message: "Background jobs inspected",
         detail: "#{failed} of #{loaded} loaded launch agents last ended with an error and are not running. " \
-          "#{"#{unchecked} could not be checked. " if unchecked.positive?}Names are omitted; only ~/Library/LaunchAgents is checked.",
+          "#{"#{unchecked} could not be checked. " if unchecked.positive?}Jobs that macOS stopped are not counted. Names are omitted; only ~/Library/LaunchAgents is checked.",
         remediation: if failed.positive?
                        "Run launchctl list, look for a Status other than 0 beside the jobs in ~/Library/LaunchAgents, then read that job's log."
                      elsif unchecked.positive?
@@ -248,6 +250,8 @@ module AIOptimizer
 
     # Asks for one label at a time, because the whole list exceeds the output limit.
     def state(label)
+      return :unchecked if label.include?("redacted]") # the runner hides what looks like a secret
+
       result = @context.runner.run(["/bin/launchctl", "list", label], timeout: 5)
       status = result.stdout.to_s[/^\s*"LastExitStatus" = (-?\d+);/, 1]
       return :not_loaded if result.status == NOT_LOADED
@@ -270,9 +274,10 @@ module AIOptimizer
     end
 
     def call
-      states = Dir.children(@context.home).flat_map do |folder|
-        FILES.select { |pattern, _name| folder.match?(pattern) }.values.map { |name| state(File.join(@context.home, folder, name)) }
-      end.compact
+      paths = Dir.children(@context.home).flat_map do |folder|
+        FILES.select { |pattern, _name| folder.match?(pattern) }.values.map { |name| File.join(@context.home, folder, name) }
+      end
+      states = paths.uniq { |path| real_path(path) }.map { |path| state(path) }.compact
       exposed = states.count(:exposed)
       unchecked = states.count(:unchecked)
       found = states.length - unchecked
@@ -292,6 +297,13 @@ module AIOptimizer
     end
 
     private
+
+    # Two profile folders can lead to one file.
+    def real_path(path)
+      File.realpath(path)
+    rescue SystemCallError
+      path
+    end
 
     def state(path)
       return nil unless StorageWalk.present?(path)

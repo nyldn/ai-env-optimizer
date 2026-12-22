@@ -135,7 +135,11 @@ module AIOptimizer
         config.defaults
       end
       workspace_root = expand_workspace(options[:workspace_root] || saved["workspace_root"])
-      raise UsageError, "workspace root must be an existing directory; choose one with --workspace-root" unless Dir.exist?(workspace_root)
+      # A saved folder can be on a volume that is not mounted now, and is not what is being changed.
+      kept = !options[:workspace_root] && StorageWalk.present?(config.path) && options.keys.any? { |key| key.is_a?(String) }
+      unless kept || Dir.exist?(workspace_root)
+        raise UsageError, "workspace root must be an existing directory; choose one with --workspace-root"
+      end
 
       values = saved.merge("workspace_root" => workspace_root)
                     .merge(options.select { |key, _value| key.is_a?(String) })
@@ -150,6 +154,9 @@ module AIOptimizer
         values["schedule"] = { "enabled" => true, "hour" => 21, "minute" => 0 }
         config.save(values)
         @stdout.puts("Evening doctor scheduled for 21:00 local time.")
+      end
+      if options["weekly_disk_preview"] && build_context(nil, path: maintenance_path).executable_paths("mole").empty?
+        @stdout.puts("The weekly disk preview needs Mole, which was not found. Run: brew install mole")
       end
       @stdout.puts("Ready. Run: ai-env-optimizer doctor")
       0
@@ -276,6 +283,9 @@ module AIOptimizer
       end
       @stdout.puts("Disk preview: about #{gigabytes(result.fetch("reclaimable_bytes"))} in #{items(result.fetch("items"))}. Nothing was moved.")
       print_unknown_sizes(result)
+      if result.fetch("left_out").positive?
+        @stdout.puts("  Left out: #{items(result.fetch("left_out"))} protected, repeated, outside your home folder, or not readable")
+      end
       result.fetch("sections").each do |section|
         @stdout.puts("  #{section.fetch("name")}: #{items(section.fetch("items"))}, about #{gigabytes(section.fetch("bytes"))}")
       end

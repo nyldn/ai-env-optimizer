@@ -249,4 +249,17 @@ class ConfigTest < Minitest::Test
       end
     end
   end
+
+  def test_claiming_the_data_folder_leaves_folders_behind_a_link_alone
+    in_tmpdir do |dir|
+      config = AIOptimizer::Config.new(data_dir: File.join(dir, "data"))
+      config.claim
+      other = File.join(dir, "other", "history")
+      FileUtils.mkdir_p(other)
+      assert system("/bin/chmod", "+a", "everyone allow list", other)
+      File.symlink(File.dirname(other), File.join(dir, "data", "reports"))
+      config.claim
+      assert_includes Open3.capture2("/bin/ls", "-lde", other).first, "allow"
+    end
+  end
 end

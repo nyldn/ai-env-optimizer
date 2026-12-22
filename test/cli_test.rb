@@ -652,11 +652,12 @@ class CLITest < Minitest::Test
   def test_setup_saves_and_keeps_the_choices_for_an_unattended_mac
     in_tmpdir do |home|
       env = { "HOME" => home, "AI_ENV_OPTIMIZER_DATA_DIR" => File.join(home, "data") }
-      saved = lambda do |*flags|
-        _out, error, status = run_cli("setup", "--workspace-root", home, *flags, env: env)
+      saved_only = lambda do |*flags|
+        _out, error, status = run_cli("setup", *flags, env: env)
         assert status.success?, error
         JSON.parse(File.read(File.join(home, "data", "config.json"))).values_at("unattended", "weekly_disk_preview")
       end
+      saved = ->(*flags) { saved_only.call("--workspace-root", home, *flags) }
       assert_equal [false, false], saved.call
       assert_equal [true, true], saved.call("--unattended", "--weekly-disk-preview")
       assert_equal [true, true], saved.call
@@ -666,6 +667,13 @@ class CLITest < Minitest::Test
       refute_equal "info", restart.call
       assert_equal [false, true], saved.call("--no-unattended")
       assert_equal "info", restart.call
+
+      # A saved folder on a volume that is not mounted does not block the other choices.
+      config = File.join(home, "data", "config.json")
+      File.write(config, JSON.generate(JSON.parse(File.read(config)).merge("workspace_root" => "/Volumes/not-mounted")))
+      assert_equal [false, false], saved_only.call("--no-weekly-disk-preview")
+      assert_equal "/Volumes/not-mounted", JSON.parse(File.read(config)).fetch("workspace_root")
+      assert_equal 2, run_cli("setup", env: env).last.exitstatus
     end
   end
 

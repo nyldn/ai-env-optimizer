@@ -397,4 +397,24 @@ class MaintenanceTest < Minitest::Test
       assert_equal %w[disk.preview disk.reclaimable], nightly(dir, 9, {}, disk: small).fetch("changes").fetch("resolved")
     end
   end
+
+  def test_a_disk_preview_that_waits_for_another_run_changes_nothing
+    in_tmpdir do |dir|
+      busy = -> { raise AIOptimizer::DiskCleanup::Busy, "private" }
+      nightly(dir, 0, {}, disk: -> { { "items" => 3, "reclaimable_bytes" => 6 * 1000**3, "unknown_sizes" => 0 } })
+      later = nightly(dir, 8, {}, disk: busy)
+      assert_equal({ "disk.reclaimable" => "warn" }, later.fetch("problems"))
+      assert_equal({ "new" => [], "worsened" => [], "resolved" => [] }, later.fetch("changes"))
+      in_tmpdir { |other| assert_empty nightly(other, 0, {}, disk: busy).fetch("problems") }
+    end
+  end
+
+  def test_a_run_without_a_scan_does_not_resolve_a_workspace_problem
+    in_tmpdir do |dir|
+      nightly(dir, 0, { "workspaces.inventory" => "warn" })
+      unscanned = nightly(dir, 1, { "a.other" => "pass" })
+      assert_equal({ "workspaces.inventory" => "warn" }, unscanned.fetch("problems"))
+      assert_equal ["workspaces.inventory"], nightly(dir, 2, { "workspaces.inventory" => "info" }).fetch("changes").fetch("resolved")
+    end
+  end
 end

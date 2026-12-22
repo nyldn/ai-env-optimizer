@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "test_helper"
+require "socket"
 
 class DiskCleanupTest < Minitest::Test
   HEADER = "# Mole Cleanup Preview - 2026-12-22 12:01:31\n#\n\n"
@@ -132,7 +133,7 @@ class DiskCleanupTest < Minitest::Test
       late = File.join(home, "Library", "Caches", "late")
       disk = cleanup(home, FakeMole.new(home, list([kept, gone, replaced, late, kept])))
       preview = disk.preview
-      assert_equal [3, 4_500_000], preview.values_at("items", "reclaimable_bytes")
+      assert_equal [3, 4_500_000, 2], preview.values_at("items", "reclaimable_bytes", "left_out")
       approved = File.join(home, "data", AIOptimizer::DiskCleanup::APPROVAL_LIST)
       assert_equal 0o600, File.stat(approved).mode & 0o777
       assert_equal [gone, kept, replaced], JSON.parse(File.read(approved)).drop(1).map { |row| row.fetch("path") }.sort
@@ -217,12 +218,16 @@ class DiskCleanupTest < Minitest::Test
       data = File.join(home, "data")
       Dir.mkdir(data)
       assert system("/bin/chmod", "+a", "everyone allow read,file_inherit", data)
+      assert system("/bin/chmod", "+a", "everyone allow list,search,directory_inherit", File.join(home, ".Trash"))
       disk = cleanup(home, FakeMole.new(home, list([folder(home, "Library", "Caches", "example")])))
       token = disk.preview.fetch("token")
       listing, = Open3.capture2("/bin/ls", "-le", File.join(data, AIOptimizer::DiskCleanup::APPROVAL_LIST))
       refute_includes listing, "allow"
       File.chmod(0o500, data)
-      assert_equal 1, disk.apply(token).fetch("moved_items")
+      result = disk.apply(token)
+      assert_equal 1, result.fetch("moved_items")
+      listing, = Open3.capture2("/bin/ls", "-lde", File.join(home, ".Trash", result.fetch("trash_folder")))
+      refute_includes listing, "allow"
     ensure
       File.chmod(0o700, data)
     end
@@ -258,9 +263,11 @@ class DiskCleanupTest < Minitest::Test
       end
       # Both lines of this one name look like items.
       documents = folder(home, "Documents")
-      hidden = "#{cache}  # 1KB\n#{documents}"
-      FileUtils.mkdir_p(hidden)
-      assert_raises(AIOptimizer::InternalError) { cleanup(home, FakeMole.new(home, "#{HEADER}#{hidden}  # 1KB\n")).preview }
+      ["#{cache}  # 1KB\n#{documents}", "#{cache}  # 1KB, more/name\n#{documents}"].each do |hidden|
+        FileUtils.mkdir_p(hidden)
+        assert_raises(AIOptimizer::InternalError) { cleanup(home, FakeMole.new(home, "#{HEADER}#{hidden}  # 1KB\n")).preview }
+        FileUtils.rm_rf(Dir.glob("#{cache}  #*"))
+      end
     end
   end
 
@@ -290,6 +297,9 @@ class DiskCleanupTest < Minitest::Test
   # The real sandbox, around a program that tries to do what a preview must not.
   def test_the_sandbox_stops_a_preview_from_deleting_or_seeing_the_trash
     with_home do |home|
+      server = TCPServer.new("127.0.0.1", 0)
+      assert system("/usr/bin/nc", "-z", "-w", "2", "127.0.0.1", server.addr[1].to_s, out: File::NULL, err: File::NULL)
+      Dir.mkdir(File.join(home, ".config"), 0o700)
       cache = folder(home, "Library", "Caches", "example")
       File.write(File.join(home, ".Trash", "kept"), "x")
       tool = File.join(home, "mole")
@@ -302,6 +312,8 @@ class DiskCleanupTest < Minitest::Test
         done > "$TMPDIR/escaped"
         /bin/launchctl list >> "$TMPDIR/escaped"
         /usr/bin/osascript -e 'return 1' >> "$TMPDIR/escaped"
+        /usr/bin/nc -z -w 2 127.0.0.1 #{server.addr[1]} && echo "network" >> "$TMPDIR/escaped"
+        chmod 755 "$HOME/.config" && echo "settings folder" >> "$TMPDIR/escaped"
         mktemp > /dev/null || echo "mktemp failed" >> "$TMPDIR/escaped"
         mkdir -p "$HOME/.config/mole"
         cat << END > "$HOME/.config/mole/escaped"
@@ -316,6 +328,43 @@ class DiskCleanupTest < Minitest::Test
       assert File.exist?(File.join(home, ".Trash", "kept"))
       assert_equal "", File.read(File.join(home, ".config", "mole", "escaped")).strip
       refute_includes File.read(File.join(home, *AIOptimizer::DiskCleanup::MOLE_LIST)), ".Trash"
+    ensure
+      server&.close
+    end
+  end
+
+  def test_files_behind_links_in_other_protected_folders_are_left_alone
+    with_home do |home|
+      paths = [%w[.gemini oauth_creds.json], %w[Library LaunchAgents job.plist], %w[.claude.json]].map do |parts|
+        real = File.join(home, "Library", "Caches", "real-#{parts.last}")
+        File.write(real, "x")
+        FileUtils.mkdir_p(File.join(home, *parts[0...-1]))
+        File.symlink(real, File.join(home, *parts))
+        real
+      end
+      assert_equal 0, cleanup(home, FakeMole.new(home, list(paths))).preview.fetch("items")
+    end
+  end
+
+  def test_a_file_that_is_not_a_saved_preview_is_never_replaced
+    with_home do |home|
+      disk = cleanup(home, FakeMole.new(home, list([folder(home, "Library", "Caches", "example")])))
+      disk.preview
+      path = File.join(home, "data", AIOptimizer::DiskCleanup::APPROVAL_LIST)
+      File.write(path, "mine")
+      assert_includes assert_raises(AIOptimizer::OwnershipError) { disk.preview }.message, "move it elsewhere"
+      assert_equal "mine", File.read(path)
+    end
+  end
+
+  def test_a_protected_folder_that_cannot_be_searched_is_explained
+    with_home do |home|
+      closed = folder(home, ".codex", "sessions", "closed")
+      File.chmod(0o000, closed)
+      error = assert_raises(AIOptimizer::InternalError) { cleanup(home, FakeMole.new(home, list([folder(home, "Library", "Caches", "example")]))).preview }
+      assert_includes error.message, "repair its permissions"
+    ensure
+      File.chmod(0o700, closed)
     end
   end
 end

@@ -281,6 +281,7 @@ OUTPUT="$OUTPUT$(env HOME="$PRIVATE_HOME" AI_ENV_OPTIMIZER_PREFIX="$PRIVATE_ROOT
 case "$OUTPUT" in *private-*) fail "a custom location was printed" ;; esac
 [ ! -e "$PRIVATE_ROOT" ] || fail "uninstall left the custom installation"
 
+ROLLED_BACK=""
 # The published installer of an earlier version can replace this one, as the README describes.
 for OLD in 0.3.0 0.5.0; do
   if ! git -C "$ROOT_DIR" cat-file -e "v$OLD^{commit}" 2>/dev/null; then
@@ -308,5 +309,6 @@ for OLD in 0.3.0 0.5.0; do
   install_into "$ROLL_ROOT" "$ROLL_BIN" "/usr/bin:/bin" || fail "upgrade from $OLD failed"
   [ "$(rolled version)" = "ai-env-optimizer $VERSION" ] || fail "upgrade from $OLD did not take effect"
   rolled report >/dev/null || fail "the receipt was lost in the rollback to $OLD"
+  ROLLED_BACK="$ROLLED_BACK, rolled back to $OLD and upgraded again"
 done
-echo "install round trip passed"
+echo "install round trip passed$ROLLED_BACK"

@@ -82,7 +82,7 @@ approved token. An item must still be the same file or folder, compared by devic
 just before its move; the race described below remains. Folders move as a whole, including
 files added to them since the preview.
 A list that is not fully understood is refused. The sandbox stops Mole from writing outside
-its own folders, using the network, sending Apple Events, and starting `launchctl`, `open`,
+its own folders and the shared temporary files that the system's bash and `mktemp` name, using the network, sending Apple Events, and starting `launchctl`, `open`,
 `osascript`, or `sudo`. It does not limit what Mole can read, apart from the Trash, or every
 way to reach another macOS service. Mole skips apps that were running during
 the preview, but an app started later is not noticed.

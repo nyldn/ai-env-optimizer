@@ -200,6 +200,8 @@ module AIOptimizer
       hidden = report.findings.flat_map(&:unchecked)
       hidden << "storage.size" if problems.key?("storage.unknown_sources")
       hidden.push("storage.size", "storage.unknown_sources") if problems.key?("storage.inventory")
+      hidden << "disk." if @disk && receipt["disk"].nil?
+      hidden << "workspaces." if checked.none? { |id| id.start_with?("workspaces.") } # only a scan looks at them
       hidden << "disk.reclaimable" if problems.key?("disk.preview") || (receipt["disk"] || {}).fetch("unknown_sizes", 0).positive?
       still_open = previous.select { |id, _status| !checked.include?(id) && id.start_with?(*hidden) }
       current = still_open.merge(problems)
@@ -284,6 +286,8 @@ module AIOptimizer
       preview = @disk.call
       { "status" => "complete", "items" => preview.fetch("items"),
         "reclaimable_bytes" => preview.fetch("reclaimable_bytes"), "unknown_sizes" => preview.fetch("unknown_sizes"), "checked_at" => time.getutc.iso8601 }
+    rescue DiskCleanup::Busy
+      previous # somebody is using disk right now; the next evening tries again
     rescue StandardError
       { "status" => "unknown", "checked_at" => time.getutc.iso8601 }
     end

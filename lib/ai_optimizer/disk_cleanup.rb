@@ -39,6 +39,8 @@ module AIOptimizer
     PROFILE
 
     Item = Struct.new(:path, :section, :bytes, :dev, :ino)
+    # Another run holds the lock, which is no fault.
+    class Busy < InternalError; end
 
     def initialize(home:, data_dir:, runner:, executable:, clock: -> { Time.now })
       @home = File.realpath(home)
@@ -54,6 +56,9 @@ module AIOptimizer
 
       config = Config.new(data_dir: @data_dir)
       config.claim
+      if StorageWalk.present?(approval_path) && !File.binread(approval_path, 20).to_s.start_with?("[\n{\"previewed_at\":")
+        raise OwnershipError, "#{APPROVAL_LIST} in the data folder is not a saved preview; move it elsewhere, then retry"
+      end
       exclusively { save_preview(config) }
     end
 
@@ -70,7 +75,7 @@ module AIOptimizer
     # Two runs would share Mole's list, which belongs to the home folder, whatever the data folder is.
     def exclusively
       File.open(@home) do |folder|
-        raise InternalError, "another disk preview or cleanup is running; try again when it is done" unless folder.flock(File::LOCK_EX | File::LOCK_NB)
+        raise Busy, "another disk preview or cleanup is running; try again when it is done" unless folder.flock(File::LOCK_EX | File::LOCK_NB)
 
         yield
       end
@@ -78,7 +83,8 @@ module AIOptimizer
 
     # The time and the random value make every token new, so a later preview cannot renew an old one.
     def save_preview(config)
-      items = movable(parse(mole_list))
+      listed = parse(mole_list)
+      items = movable(listed)
       heading = JSON.generate("previewed_at" => @clock.call.getutc.iso8601, "nonce" => SecureRandom.hex(8))
       text = "[\n#{[heading, *items.map { |item| JSON.generate(item.to_h) }].join(",\n")}\n]\n"
       config.atomic_write(approval_path, text, 0o600)
@@ -87,6 +93,7 @@ module AIOptimizer
         "items" => items.length,
         "reclaimable_bytes" => bytes(items),
         "unknown_sizes" => unknown_sizes(items),
+        "left_out" => listed.length - items.length,
         "sections" => items.group_by(&:section).map { |name, group| { "name" => name, "items" => group.length, "bytes" => bytes(group) } },
         "token" => Digest::SHA256.hexdigest(text)
       }
@@ -162,10 +169,12 @@ module AIOptimizer
 
     def run_mole(arguments, temporary, timeout)
       dotconfig = File.join(@home, ".config")
-      dotconfig = File.realpath(dotconfig) if File.exist?(dotconfig)
+      created = !File.exist?(dotconfig)
+      dotconfig = File.realpath(dotconfig) unless created
+      settings = File.join(dotconfig, "mole")
       parameters = {
-        "TRASH" => trash, "DOTCONFIG" => dotconfig, "TEMPORARY" => temporary,
-        "CONFIG" => File.join(dotconfig, "mole"), "LOGS" => File.join(@home, "Library", "Logs", "mole")
+        "TRASH" => trash, "DOTCONFIG" => created ? dotconfig : settings, "TEMPORARY" => temporary,
+        "CONFIG" => settings, "LOGS" => File.join(@home, "Library", "Logs", "mole")
       }
       sandbox = ["/usr/bin/sandbox-exec"] + parameters.flat_map { |name, value| ["-D", "#{name}=#{value}"] } + ["-p", SANDBOX]
       @runner.run(sandbox + [@executable] + arguments, timeout: timeout,
@@ -195,10 +204,11 @@ module AIOptimizer
       items
     end
 
-    # Whether an item is only the first line of a longer name, which can itself look like an item.
+    # Whether an item is only the first part of a longer name. The rest of that name, after a line
+    # break in it or in a folder inside it, could look like an item of its own.
     def broken_name?(items)
       items.group_by { |item| File.dirname(item.path) }.any? do |folder, group|
-        names = Dir.children(folder).select { |name| name.include?("\n") }
+        names = Dir.children(folder).select { |name| name.include?("  # ") }
         group.any? { |item| names.any? { |name| name.start_with?("#{File.basename(item.path)}  # ") } }
       rescue SystemCallError
         false # nothing in this folder can be moved either
@@ -208,10 +218,13 @@ module AIOptimizer
     # Leaves out what is inside another listed item, and everything that must stay.
     def movable(items)
       sources = StorageCatalog.new(home: @home, data_dir: @data_dir).sources
-      links = CleanupPlanner.new(sources: sources, home: @home, data_dir: @data_dir).protected_links
+      links = protected_links(sources)
       protected_paths = sources.reject(&:cleanup_eligible?).map { |source| source.resolve(home: @home, data_dir: @data_dir) }
       protected_paths += [@data_dir, trash, File.dirname(File.join(@home, *MOLE_LIST)), File.expand_path("../..", __dir__)]
-      protected_paths += [%w[.claude.json], %w[.gemini], %w[Library LaunchAgents]].map { |parts| File.join(@home, *parts) }
+      protected_paths += [".claude.json", ".gemini", "Library/LaunchAgents"].flat_map do |name|
+        path = File.join(@home, name)
+        File.directory?(path) ? [path] + Dir.children(path).map { |child| File.join(path, child) } : [path]
+      end
       protected_paths |= protected_paths.select { |path| File.exist?(path) }.map { |path| File.realpath(path) }
       # Compared by identity, because names can differ in letter case on a Mac volume.
       kept = StorageWalk.identities(protected_paths)
@@ -232,6 +245,12 @@ module AIOptimizer
         item.dev, item.ino = own
         chosen[own] = true
       end
+    end
+
+    def protected_links(sources)
+      CleanupPlanner.new(sources: sources, home: @home, data_dir: @data_dir).protected_links
+    rescue OwnershipError
+      raise InternalError, "a folder in ~/.claude, ~/.codex, ~/.claude-mem, or the Claude app's data could not be read, so what it protects is unknown; repair its permissions, then retry"
     end
 
     def ancestors(path)
@@ -256,6 +275,7 @@ module AIOptimizer
       raise OwnershipError, "Trash root must not be a symlink" if File.symlink?(trash)
 
       Dir.mkdir(destination, 0o700)
+      TemporaryFile.remove_access_lists(destination)
     rescue SystemCallError
       raise InternalError, "a folder in the Trash could not be created; nothing was moved"
     end

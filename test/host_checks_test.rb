@@ -106,6 +106,30 @@ class HostChecksTest < Minitest::Test
     end
   end
 
+  def test_launch_agents_that_cannot_be_listed_or_named_are_not_called_clean
+    in_tmpdir do |home|
+      secret = launch_agent(home, "secret", label: "private.token=[redacted]")
+      assert_equal "unknown", finding(AIOptimizer::BackgroundJobsCheck, home, secret).status
+      folder = File.join(home, "Library", "LaunchAgents")
+      File.chmod(0o000, folder)
+      assert_equal "unknown", finding(AIOptimizer::BackgroundJobsCheck, home).status
+      found = finding(AIOptimizer::BillingCheck, home, environment_names: %w[CODEX_API_KEY])
+      assert_includes found.detail, "Found in this environment: CODEX_API_KEY"
+      assert_includes found.detail, "could not be read"
+    ensure
+      File.chmod(0o700, folder)
+    end
+  end
+
+  def test_real_power_settings_are_understood
+    output, = Open3.capture2("/usr/bin/pmset", "-g", "custom")
+    skip "this Mac reports no AC sleep setting" unless output[/^AC Power:.*/m].to_s.match?(/^ *sleep +\d/)
+    in_tmpdir do |home|
+      context = Struct.new(:home, :runner, :unattended).new(home, AIOptimizer::CommandRunner.new, true)
+      refute_includes AIOptimizer::RestartCheck.new(context).call.first.detail, "Power settings could not be read"
+    end
+  end
+
   def test_api_keys_are_found_by_name_in_every_place
     in_tmpdir do |home|
       assert_equal "pass", finding(AIOptimizer::BillingCheck, home, environment_names: %w[PATH OPENAI_API_KEY]).status
@@ -203,6 +227,10 @@ class HostChecksTest < Minitest::Test
       end
       found = finding(AIOptimizer::CredentialFilesCheck, home)
       assert_equal ["pass", true], [found.status, found.detail.start_with?("3 login files found; 0 with permissions")]
+
+      File.symlink(File.join(home, ".codex"), File.join(home, ".codex-alias"))
+      assert finding(AIOptimizer::CredentialFilesCheck, home).detail.start_with?("3 login files found")
+      File.delete(File.join(home, ".codex-alias"))
 
       File.chmod(0o640, File.join(home, ".codex-private", "auth.json"))
       found = finding(AIOptimizer::CredentialFilesCheck, home)
