@@ -28,4 +28,39 @@ class RunnerTest < Minitest::Test
     assert result.timed_out
     refute_equal 0, result.status
   end
+
+  def test_descendant_holding_the_pipe_does_not_block
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    result = AIOptimizer::CommandRunner.new.run(["/bin/sh", "-c", "echo ready; sleep 5 & exit 0"], timeout: 3)
+
+    assert result.success?
+    assert_equal "ready\n", result.stdout
+    assert result.incomplete
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 4
+  end
+
+  def test_captured_output_is_limited_before_redaction
+    captured = nil
+    scrub = lambda do |text, **_options|
+      captured ||= text.bytesize
+      text
+    end
+    AIOptimizer::Redactor.stub(:scrub, scrub) do
+      result = AIOptimizer::CommandRunner.new.run(["/bin/dd", "if=/dev/zero", "bs=1048576", "count=3"], timeout: 10)
+      assert result.success?
+    end
+    assert_equal AIOptimizer::CommandRunner::MAX_CAPTURE_BYTES, captured
+  end
+
+  def test_only_whole_home_path_components_are_shortened
+    assert_equal "~/x /Users/alice/x ~", AIOptimizer::Redactor.scrub("/Users/al/x /Users/alice/x /Users/al", home: "/Users/al")
+  end
+
+  def test_output_beyond_the_limit_is_reported_as_incomplete
+    limit = AIOptimizer::CommandRunner::MAX_CAPTURE_BYTES
+    [[limit, false], [limit + 1, true]].each do |bytes, incomplete|
+      result = AIOptimizer::CommandRunner.new.run(["/usr/bin/head", "-c", bytes.to_s, "/dev/zero"])
+      assert_equal incomplete, result.incomplete
+    end
+  end
 end

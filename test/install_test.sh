@@ -49,6 +49,16 @@ fi
 
 [ ! -e "$TEST_ROOT/tampered-install" ]
 
+# A checksum of some other file proves nothing about the archive.
+printf 'other\n' > "$TAMPERED_DIR/private-source"
+shasum -a 256 "$TAMPERED_DIR/private-source" > "$TAMPERED_DIR/$ARCHIVE.sha256"
+if OUTPUT="$(env AI_ENV_OPTIMIZER_RELEASE_BASE="file://$TAMPERED_DIR" AI_ENV_OPTIMIZER_PREFIX="$TEST_ROOT/tampered-install" AI_ENV_OPTIMIZER_BIN_DIR="$TEST_ROOT/tampered-bin" /bin/bash "$ROOT_DIR/install.sh" --version "$VERSION" 2>&1)"; then
+  echo "a checksum of another file was accepted" >&2
+  exit 1
+fi
+case "$OUTPUT" in *private-source*) echo "the checksum file was printed" >&2; exit 1 ;; esac
+[ ! -e "$TEST_ROOT/tampered-install" ]
+
 UNOWNED_ROOT="$TEST_ROOT/unowned-install"
 mkdir -p "$UNOWNED_ROOT"
 printf 'owner=someone-else\n' > "$UNOWNED_ROOT/.ai-env-optimizer-install"
@@ -88,4 +98,195 @@ env HOME="$LEGACY_HOME" AI_ENV_OPTIMIZER_DATA_DIR="$TEST_ROOT/legacy-data" AI_EN
 [ ! -e "$LEGACY_ROOT" ]
 [ ! -e "$LEGACY_BIN_DIR/ai-env-optimizer" ]
 [ ! -e "$LEGACY_BIN_DIR/ai-optimizer" ]
+
+install_into() { # ROOT BIN_DIR PATH
+  env AI_ENV_OPTIMIZER_RELEASE_BASE="file://$DIST_DIR" AI_ENV_OPTIMIZER_PREFIX="$1" AI_ENV_OPTIMIZER_BIN_DIR="$2" PATH="$3" /bin/bash "$ROOT_DIR/install.sh" --version "$VERSION" >/dev/null 2>&1
+}
+uninstall_from() { # ROOT BIN_DIR DATA_DIR AGENTS_DIR
+  env AI_ENV_OPTIMIZER_PREFIX="$1" AI_ENV_OPTIMIZER_BIN_DIR="$2" AI_ENV_OPTIMIZER_DATA_DIR="$3" AI_ENV_OPTIMIZER_LAUNCH_AGENTS_DIR="$4" /bin/bash "$ROOT_DIR/scripts/uninstall.sh" --force >/dev/null 2>&1
+}
+fail() { echo "$1" >&2; exit 1; }
+
+# A marker that is only a link proves nothing.
+LINKED_ROOT="$TEST_ROOT/linked-marker"
+mkdir -p "$LINKED_ROOT"
+printf 'owner=ai-env-optimizer\n' > "$TEST_ROOT/marker"
+ln -s "$TEST_ROOT/marker" "$LINKED_ROOT/.ai-env-optimizer-install"
+printf 'preserve\n' > "$LINKED_ROOT/sentinel"
+! install_into "$LINKED_ROOT" "$TEST_ROOT/linked-bin" "/usr/bin:/bin" || fail "symlinked marker was accepted by install"
+! uninstall_from "$LINKED_ROOT" "$TEST_ROOT/linked-bin" "$TEST_ROOT/none" "$TEST_ROOT/none-agents" || fail "symlinked marker was accepted by uninstall"
+[ -f "$LINKED_ROOT/sentinel" ] || fail "unowned install root was changed"
+
+# The second command link fails: a fresh install leaves nothing behind.
+SHIM_DIR="$TEST_ROOT/shim"
+mkdir -p "$SHIM_DIR"
+printf '#!/bin/sh\ncase "$*" in */ai-optimizer) exit 1 ;; esac\nexec /bin/ln "$@"\n' > "$SHIM_DIR/ln"
+chmod +x "$SHIM_DIR/ln"
+! install_into "$TEST_ROOT/shim-root" "$TEST_ROOT/shim-bin" "$SHIM_DIR:/usr/bin:/bin" || fail "failed link was not reported"
+[ ! -e "$TEST_ROOT/shim-root" ] && [ ! -L "$TEST_ROOT/shim-bin/ai-env-optimizer" ] || fail "failed install left files behind"
+
+# An unowned launch agent stops the uninstall before anything is removed.
+STOP_ROOT="$TEST_ROOT/stop-root"
+install_into "$STOP_ROOT" "$TEST_ROOT/stop-bin" "/usr/bin:/bin"
+mkdir -p "$TEST_ROOT/stop-agents"
+printf 'someone else\n' > "$TEST_ROOT/stop-agents/io.github.nyldn.ai-optimizer.daily.plist"
+! uninstall_from "$STOP_ROOT" "$TEST_ROOT/stop-bin" "$TEST_ROOT/stop-data" "$TEST_ROOT/stop-agents" || fail "uninstall ignored a failed unschedule"
+[ -x "$STOP_ROOT/bin/ai-env-optimizer" ] && [ -L "$TEST_ROOT/stop-bin/ai-env-optimizer" ] || fail "uninstall removed files after a failed unschedule"
+
+# An owner value nested in someone else's manifest does not mark the directory as ours.
+mkdir -p "$TEST_ROOT/nested-data"
+printf '{"other": {"owner": "ai-env-optimizer"}}\n' > "$TEST_ROOT/nested-data/state-manifest.json"
+uninstall_from "$STOP_ROOT" "$TEST_ROOT/stop-bin" "$TEST_ROOT/nested-data" "$TEST_ROOT/no-agents" || fail "uninstall failed"
+[ ! -e "$STOP_ROOT" ] && [ -f "$TEST_ROOT/nested-data/state-manifest.json" ] || fail "unowned data directory was removed"
+
+# Existing files that look like old staging or backup names are not ours to remove.
+SAFE_ROOT="$TEST_ROOT/safe-root"
+mkdir -p "$TEST_ROOT/.ai-env-optimizer-install.unrelated"
+install_into "$SAFE_ROOT" "$TEST_ROOT/safe-bin" "/usr/bin:/bin"
+# Before 0.4 these names contained the installer's process ID, which exec keeps.
+env AI_ENV_OPTIMIZER_RELEASE_BASE="file://$DIST_DIR" AI_ENV_OPTIMIZER_PREFIX="$SAFE_ROOT" AI_ENV_OPTIMIZER_BIN_DIR="$TEST_ROOT/safe-bin" PATH="/usr/bin:/bin" \
+  /bin/bash -c 'mkdir "$1.backup.$$" "$1.staged.$$" && exec /bin/bash "$2" --version "$3"' test "$SAFE_ROOT" "$ROOT_DIR/install.sh" "$VERSION" >/dev/null
+[ "$(find "$TEST_ROOT" -maxdepth 1 -name 'safe-root.*' | wc -l | tr -d ' ')" = 2 ] && [ "$(find "$TEST_ROOT" -maxdepth 1 -name '.ai-env-optimizer-install.*' | wc -l | tr -d ' ')" = 1 ] || fail "install removed or left work directories"
+
+# Uninstall removes its own state and keeps files somebody else added.
+SAFE_DATA="$TEST_ROOT/safe-data"
+env AI_ENV_OPTIMIZER_DATA_DIR="$SAFE_DATA" "$TEST_ROOT/safe-bin/ai-env-optimizer" setup --workspace-root "$TEST_ROOT/workspaces" >/dev/null
+mkdir -p "$SAFE_DATA/sessions" "$SAFE_DATA/reports"
+printf 'keep\n' > "$SAFE_DATA/sessions/mine"
+printf '{}\n' > "$SAFE_DATA/reports/latest-run.json"
+chmod -x "$SAFE_ROOT/bin/ai-env-optimizer"
+mkdir -p "$TEST_ROOT/orphan-agents"
+printf 'x\n' > "$TEST_ROOT/orphan-agents/io.github.nyldn.ai-optimizer.daily.plist"
+! uninstall_from "$SAFE_ROOT" "$TEST_ROOT/safe-bin" "$SAFE_DATA" "$TEST_ROOT/orphan-agents" || fail "uninstall ignored a job it could not remove"
+[ -d "$SAFE_ROOT" ] || fail "uninstall removed the installation without its command"
+chmod +x "$SAFE_ROOT/bin/ai-env-optimizer"
+uninstall_from "$SAFE_ROOT" "$TEST_ROOT/safe-bin" "$SAFE_DATA" "$TEST_ROOT/no-agents" || fail "uninstall failed"
+[ "$(cat "$SAFE_DATA/sessions/mine")" = keep ] && [ ! -e "$SAFE_DATA/config.json" ] && [ ! -e "$SAFE_DATA/reports" ] || fail "uninstall kept its own state or removed other files"
+
+# A terminated upgrade puts the previous version back and leaves nothing extra.
+TERM_ROOT="$TEST_ROOT/term-root"
+install_into "$TERM_ROOT" "$TEST_ROOT/term-bin" "/usr/bin:/bin"
+printf 'previous\n' > "$TERM_ROOT/previous-version"
+printf '#!/bin/sh\nkill -TERM $PPID\nexit 0\n' > "$SHIM_DIR/ln"
+! install_into "$TERM_ROOT" "$TEST_ROOT/term-bin" "$SHIM_DIR:/usr/bin:/bin" || fail "terminated install reported success"
+[ -f "$TERM_ROOT/previous-version" ] && [ -L "$TEST_ROOT/term-bin/ai-env-optimizer" ] || fail "terminated upgrade lost the previous version"
+! install_into "$TEST_ROOT/term-fresh" "$TEST_ROOT/term-fresh-bin" "$SHIM_DIR:/usr/bin:/bin" || fail "terminated install reported success"
+[ ! -e "$TEST_ROOT/term-fresh" ] || fail "terminated fresh install left files behind"
+[ "$(find "$TEST_ROOT" -maxdepth 1 -name '.ai-env-optimizer-install.*' | wc -l | tr -d ' ')" = 1 ] || fail "terminated install left a work directory"
+
+# Only launchers with a generated name and the generated content are removed.
+mkdir -p "$TEST_ROOT/term-data/bin"
+printf '{"owner": "ai-env-optimizer"}\n' > "$TEST_ROOT/term-data/state-manifest.json"
+printf 'keep\n' > "$TEST_ROOT/term-data/bin/ai-optimizer-maintenance-v1-notes"
+printf 'keep\n' > "$TEST_ROOT/term-data/bin/ai-optimizer-maintenance-v1-ffffffffffff"
+printf "#!/bin/sh\nexec '/opt/ai-optimizer' run-maintenance\n" > "$TEST_ROOT/term-data/bin/ai-optimizer-maintenance-v1-0123456789ab"
+printf '#!/bin/sh\nexec "$AI_OPTIMIZER_EXECUTABLE" run-maintenance\n' > "$TEST_ROOT/term-data/bin/ai-optimizer-maintenance"
+uninstall_from "$TERM_ROOT" "$TEST_ROOT/term-bin" "$TEST_ROOT/term-data" "$TEST_ROOT/no-agents" || fail "uninstall failed"
+[ "$(ls "$TEST_ROOT/term-data/bin" | tr '\n' ' ')" = "ai-optimizer-maintenance-v1-ffffffffffff ai-optimizer-maintenance-v1-notes " ] || fail "uninstall removed the wrong launcher files"
+
+# A symlinked install or data folder is refused however its path is written.
+LINK_ROOT="$TEST_ROOT/link-target"
+install_into "$LINK_ROOT" "$TEST_ROOT/link-bin" "/usr/bin:/bin"
+ln -s "$LINK_ROOT" "$TEST_ROOT/link"
+mkdir -p "$TEST_ROOT/link-data-target"
+printf '{"owner": "ai-env-optimizer"}\n' > "$TEST_ROOT/link-data-target/state-manifest.json"
+ln -s "$TEST_ROOT/link-data-target" "$TEST_ROOT/link-data"
+for suffix in "" / // /.; do
+  ! install_into "$TEST_ROOT/link$suffix" "$TEST_ROOT/link-bin2" "/usr/bin:/bin" || fail "install replaced a symlinked root"
+  ! uninstall_from "$TEST_ROOT/link$suffix" "$TEST_ROOT/link-bin2" "$TEST_ROOT/none" "$TEST_ROOT/no-agents" || fail "uninstall removed a symlinked root"
+done
+ln -s "$TEST_ROOT/nowhere" "$TEST_ROOT/dangling"
+! install_into "$TEST_ROOT/dangling" "$TEST_ROOT/link-bin2" "/usr/bin:/bin" || fail "install replaced a dangling link"
+[ -x "$LINK_ROOT/bin/ai-env-optimizer" ] || fail "the folder behind a link was changed"
+uninstall_from "$LINK_ROOT/" "$TEST_ROOT/link-bin/" "$TEST_ROOT/link-data/" "$TEST_ROOT/no-agents" || fail "a trailing slash broke uninstall"
+[ ! -e "$LINK_ROOT" ] && [ ! -L "$TEST_ROOT/link-bin/ai-env-optimizer" ] || fail "uninstall left files behind"
+[ -f "$TEST_ROOT/link-data-target/state-manifest.json" ] || fail "the data folder behind a link was changed"
+
+# State inside the installation folder would be lost, so neither script continues.
+NEST_ROOT="$TEST_ROOT/nest-root"
+! install_into "$NEST_ROOT" "$NEST_ROOT/bin" "/usr/bin:/bin" || fail "command folder inside the installation was accepted"
+[ ! -e "$NEST_ROOT" ] || fail "refused install left files behind"
+install_into "$NEST_ROOT" "$TEST_ROOT/nest-bin" "/usr/bin:/bin"
+mkdir -p "$NEST_ROOT/state"
+printf 'keep\n' > "$NEST_ROOT/state/config.json"
+ln -s "$NEST_ROOT" "$TEST_ROOT/nest-link"
+for data in "$NEST_ROOT/state" "$TEST_ROOT/nest-link/state"; do
+  ! AI_ENV_OPTIMIZER_DATA_DIR="$data" install_into "$NEST_ROOT" "$TEST_ROOT/nest-bin" "/usr/bin:/bin" || fail "install replaced a nested data folder"
+  ! uninstall_from "$NEST_ROOT" "$TEST_ROOT/nest-bin" "$data" "$TEST_ROOT/no-agents" || fail "uninstall removed a nested data folder"
+done
+[ "$(cat "$NEST_ROOT/state/config.json")" = keep ] || fail "nested state was lost"
+! uninstall_from "$NEST_ROOT" "$NEST_ROOT/tools" "$TEST_ROOT/none" "$TEST_ROOT/no-agents" || fail "uninstall removed a nested command folder"
+[ -d "$NEST_ROOT" ] || fail "the installation was removed with its command folder"
+
+# If state cannot be removed, the installation stays so that uninstall can be repeated.
+LOCK_DATA="$TEST_ROOT/lock-data"
+env AI_ENV_OPTIMIZER_DATA_DIR="$LOCK_DATA" "$TEST_ROOT/nest-bin/ai-env-optimizer" setup --workspace-root "$TEST_ROOT/workspaces" >/dev/null
+mkdir -p "$LOCK_DATA/reports" "$LOCK_DATA/logs"
+printf 'log\n' > "$LOCK_DATA/logs/daily.out.log"
+printf '{}\n' > "$LOCK_DATA/reports/latest-run.json"
+chmod 500 "$LOCK_DATA/reports"
+! uninstall_from "$NEST_ROOT" "$TEST_ROOT/nest-bin" "$LOCK_DATA" "$TEST_ROOT/no-agents" || fail "uninstall ignored state it could not remove"
+[ -x "$TEST_ROOT/nest-bin/ai-env-optimizer" ] || fail "uninstall cannot be repeated"
+[ -f "$LOCK_DATA/logs/daily.out.log" ] && [ -f "$LOCK_DATA/config.json" ] || fail "a refused uninstall removed state"
+chmod 700 "$LOCK_DATA/reports"
+uninstall_from "$NEST_ROOT" "$TEST_ROOT/nest-bin" "$LOCK_DATA" "$TEST_ROOT/no-agents" || fail "repeated uninstall failed"
+[ ! -e "$NEST_ROOT" ] && [ ! -e "$LOCK_DATA" ] || fail "repeated uninstall left files behind"
+
+# An interrupted upgrade from 0.1 restores the link that version made.
+FIRST_ROOT="$TEST_ROOT/first-root"
+mkdir -p "$FIRST_ROOT/bin" "$TEST_ROOT/first-bin"
+printf 'owner=ai-optimizer\nversion=0.1.8\n' > "$FIRST_ROOT/.ai-optimizer-install"
+printf '#!/bin/sh\necho first\n' > "$FIRST_ROOT/bin/ai-optimizer"
+chmod +x "$FIRST_ROOT/bin/ai-optimizer"
+ln -s "$FIRST_ROOT/bin/ai-optimizer" "$TEST_ROOT/first-bin/ai-optimizer"
+printf '#!/bin/sh\n/bin/ln "$@"\ncase "$*" in */ai-optimizer) kill -TERM $PPID ;; esac\n' > "$SHIM_DIR/ln"
+! install_into "$FIRST_ROOT" "$TEST_ROOT/first-bin" "$SHIM_DIR:/usr/bin:/bin" || fail "terminated install reported success"
+[ "$("$TEST_ROOT/first-bin/ai-optimizer")" = first ] && [ ! -L "$TEST_ROOT/first-bin/ai-env-optimizer" ] || fail "interrupted upgrade broke the previous command"
+
+# A folder that appears after the ownership check is put back, not deleted with the backup.
+printf '#!/bin/sh\nfor last; do :; done\nout="$(/usr/bin/mktemp "$@")" || exit 1\ncase "$last" in */.ai-env-optimizer-install.*) mkdir "$LATE_ROOT" && echo keep > "$LATE_ROOT/file" ;; esac\necho "$out"\n' > "$SHIM_DIR/mktemp"
+chmod +x "$SHIM_DIR/mktemp"
+printf '#!/bin/sh\nexec /bin/ln "$@"\n' > "$SHIM_DIR/ln"
+export LATE_ROOT="$TEST_ROOT/late-root"
+! install_into "$LATE_ROOT" "$TEST_ROOT/late-bin" "$SHIM_DIR:/usr/bin:/bin" || fail "install replaced a folder it does not own"
+[ "$(cat "$LATE_ROOT/file")" = keep ] || fail "a folder created during install was lost"
+
+# A folder that replaces the new version before a failed install is not deleted.
+printf '#!/bin/sh\nmv "$SWAP_ROOT" "$SWAP_ROOT.moved" && mkdir "$SWAP_ROOT" && echo keep > "$SWAP_ROOT/file"\nexit 1\n' > "$SHIM_DIR/ln"
+rm "$SHIM_DIR/mktemp"
+export SWAP_ROOT="$TEST_ROOT/swap-root"
+! install_into "$SWAP_ROOT" "$TEST_ROOT/swap-bin" "$SHIM_DIR:/usr/bin:/bin" || fail "failed link was not reported"
+[ "$(cat "$SWAP_ROOT/file")" = keep ] || fail "a folder that replaced the new version was deleted"
+
+# Neither script prints a custom location, even when a system tool fails.
+OUTPUT="$(env AI_ENV_OPTIMIZER_RELEASE_BASE="https://private-mirror.invalid" AI_ENV_OPTIMIZER_PREFIX="$TEST_ROOT/private-root" AI_ENV_OPTIMIZER_BIN_DIR="$TEST_ROOT/private-bin" /bin/bash "$ROOT_DIR/install.sh" --version "$VERSION" 2>&1 || true)"
+mkdir -p "$TEST_ROOT/private-locked"
+chmod 500 "$TEST_ROOT/private-locked"
+OUTPUT="$OUTPUT$(env TMPDIR="$TEST_ROOT/private-locked" /bin/bash "$ROOT_DIR/install.sh" --version "$VERSION" 2>&1 || true)"
+OUTPUT="$OUTPUT$(env AI_ENV_OPTIMIZER_RELEASE_BASE="file://$DIST_DIR" AI_ENV_OPTIMIZER_PREFIX="$TEST_ROOT/private-locked/a/b" AI_ENV_OPTIMIZER_BIN_DIR="$TEST_ROOT/private-bin" /bin/bash "$ROOT_DIR/install.sh" --version "$VERSION" 2>&1 || true)"
+PRIVATE_HOME="$TEST_ROOT/home"
+PRIVATE_ROOT="$PRIVATE_HOME/.local/share/private-client"
+env HOME="$PRIVATE_HOME" AI_ENV_OPTIMIZER_RELEASE_BASE="file://$DIST_DIR" AI_ENV_OPTIMIZER_PREFIX="$PRIVATE_ROOT" /bin/bash "$ROOT_DIR/install.sh" --version "$VERSION" >/dev/null
+OUTPUT="$OUTPUT$(env HOME="$PRIVATE_HOME" AI_ENV_OPTIMIZER_PREFIX="$PRIVATE_ROOT" /bin/bash "$ROOT_DIR/scripts/uninstall.sh" --force 2>&1)"
+case "$OUTPUT" in *private-*) fail "a custom location was printed" ;; esac
+[ ! -e "$PRIVATE_ROOT" ] || fail "uninstall left the custom installation"
+
+# The published 0.3.0 installer can replace this version, as the README describes.
+if git -C "$ROOT_DIR" cat-file -e 'v0.3.0^{commit}' 2>/dev/null; then
+  mkdir -p "$TEST_ROOT/old"
+  git -C "$ROOT_DIR" archive --prefix=ai-env-optimizer-0.3.0/ v0.3.0 | gzip -n > "$TEST_ROOT/old/ai-env-optimizer-0.3.0.tar.gz"
+  (cd "$TEST_ROOT/old" && shasum -a 256 ai-env-optimizer-0.3.0.tar.gz > ai-env-optimizer-0.3.0.tar.gz.sha256)
+  git -C "$ROOT_DIR" show v0.3.0:install.sh > "$TEST_ROOT/old/install.sh"
+  ROLL_ROOT="$TEST_ROOT/roll-root"
+  ROLL_DATA="$TEST_ROOT/roll-data"
+  install_into "$ROLL_ROOT" "$TEST_ROOT/roll-bin" "/usr/bin:/bin"
+  env AI_ENV_OPTIMIZER_DATA_DIR="$ROLL_DATA" "$TEST_ROOT/roll-bin/ai-env-optimizer" setup --workspace-root "$TEST_ROOT/workspaces" >/dev/null
+  env AI_ENV_OPTIMIZER_RELEASE_BASE="file://$TEST_ROOT/old" AI_ENV_OPTIMIZER_PREFIX="$ROLL_ROOT" AI_ENV_OPTIMIZER_BIN_DIR="$TEST_ROOT/roll-bin" /bin/bash "$TEST_ROOT/old/install.sh" --version 0.3.0 >/dev/null
+  [ "$("$TEST_ROOT/roll-bin/ai-env-optimizer" version)" = "ai-env-optimizer 0.3.0" ] || fail "rollback did not install 0.3.0"
+  env AI_ENV_OPTIMIZER_DATA_DIR="$ROLL_DATA" "$TEST_ROOT/roll-bin/ai-env-optimizer" doctor --json | grep -c '"product.config"' >/dev/null || fail "0.3.0 cannot read the configuration"
+  install_into "$ROLL_ROOT" "$TEST_ROOT/roll-bin" "/usr/bin:/bin" || fail "upgrade from 0.3.0 failed"
+  [ "$("$TEST_ROOT/roll-bin/ai-env-optimizer" version)" = "ai-env-optimizer $VERSION" ] || fail "upgrade from 0.3.0 did not take effect"
+else
+  echo "skipped the 0.3.0 rollback: this checkout has no v0.3.0 tag"
+fi
 echo "install round trip passed"

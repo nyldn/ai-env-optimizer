@@ -3,14 +3,42 @@
 All notable changes are documented here. AI Environment Optimizer follows semantic
 versioning.
 
-## 0.4.0 - 2026-12-21
+## 0.4.0 - 2026-12-22
+
+Accurate MCP, skill, and workspace evidence:
 
 - Count each Codex MCP server once instead of also counting its nested tables,
-  and split the Claude Code count into user, project, and `settings.json` scope.
+  whether it is written as a table, a dotted key, or an inline table.
+- Split the Claude Code count into user, local, project `.mcp.json`, and
+  `settings.json` scope, and state which servers are not counted. A project file
+  that cannot be read is reported instead of counted as empty.
+- Follow symlinked provider configuration, as Claude Code and Codex do. A broken
+  link is a warning instead of zero servers.
+- An unreadable or malformed configuration for one provider no longer hides the
+  other provider's result.
 - Compare skills shared across tool roots. Links to one file and copies
   with a matching SKILL.md stay informational; a different SKILL.md now warns.
+  Unreadable copies are reported separately from invalid ones.
 - Warn when `git status` or a tool's `--version` command fails or times out.
   These were previously reported as clean and available.
+- Run `git status` without optional locks, monitor hooks, content filters, or the
+  caller's Git settings, including tracing, so a scan never rewrites an index or
+  checks another repository. A workspace whose filters cannot be disabled is reported
+  as unchecked, and so is one where only filtered files, such as Git LFS files, may
+  have changed. Submodules are compared by commit only.
+- Count `.claude/CLAUDE.md` as agent instructions.
+- Report only a version number that a tool's `--version` output names as its own.
+- Accept Claude Code skills without a header, `name`, or `description`, all of which
+  are optional there.
+- Never let `git status` contact a remote, so scanning a partial clone downloads
+  nothing.
+- Count the skills Codex bundles in `.system`, and report skill and workspace
+  folders that cannot be opened instead of skipping them.
+- An Agentation launch agent without its command is informational, not available.
+- Report an undetermined macOS version as unknown instead of unsupported.
+
+Storage and cleanup:
+
 - Find the Claude Desktop cache behind its `Cache.noindex` symlink. The symlink
   made `storage` exit 1 and made cleanup preview refuse to run.
 - Include Codex thread history, packages, and generated images, Claude
@@ -18,12 +46,65 @@ versioning.
   storage totals. Profiles are numbered so their names stay private.
 - Add an unclassified total for data no catalog entry covers. It is always
   protected from cleanup.
-- `storage` reports a newly covered location as unknown, and exits 1, when it is
-  a symlink or its entries cannot be inspected, as it already did for existing locations.
-- Count a file hard-linked into several storage locations once.
-- Read Codex configuration as UTF-8 in every locale.
+- Report a location as unknown, and exit 1, when it is a symlink or contains a
+  folder that cannot be listed. Such folders were previously left out silently.
+  A home folder that cannot be listed is reported as `home.profiles`.
+- Count a file hard-linked into several storage locations once, as protected
+  data when any of those locations is protected.
 - Skip files that disappear during a storage scan instead of discarding the
   whole measurement.
+- Add the warning threshold to `storage` output, and label the reclaimable total
+  as an upper bound.
+- Recognize every process name Codex runs under before moving its cache, check
+  again during a long cleanup, and refuse when the check itself fails.
+- Check every folder above a file for symlinks again just before moving it.
+- Refuse cleanup of a cache that shares a real folder with protected data through
+  a link, and clean only this product's two scheduler logs from its data folder.
+- List each source in the text cleanup preview, and say when nothing is eligible. An
+  expired preview now exits 3, as documented.
+- Warn only when storage exceeds the threshold, not when it equals it.
+- Write the cleanup receipt, with its Trash folder name, before the first move.
+
+Setup, scheduling, and installation:
+
+- `schedule` no longer writes to a fixed temporary name, which could overwrite
+  another file through a symlink, and checks saved configuration before it
+  changes launchd.
+- `setup` keeps the saved schedule, storage threshold, and workspace root when it is
+  run again.
+- `report` prints only a receipt in the format this product writes, and its text
+  form includes storage health.
+- Errors, `setup`, and the install scripts no longer repeat command-line input,
+  configuration content, or paths outside the standard locations.
+- Check ownership before changing the permissions of a data directory, and
+  before scheduled maintenance writes to it.
+- Preserve the existing schedule when launchd state cannot be determined, and
+  report a previous schedule that could not be reloaded.
+- Report a job scheduled from another LaunchAgents folder instead of calling it
+  absent.
+- Recognize the evening job only by the exact launch agent this product writes, and
+  fail when its file cannot be removed. Similar files of other products were
+  accepted, and a failed removal was reported as success.
+- Adopt state that 0.3 left without a manifest only when its launcher or receipt
+  proves the origin, so existing schedules keep working after an upgrade.
+- `unschedule` succeeds when saved configuration is damaged and no longer creates
+  state on a Mac that has none.
+- `uninstall.sh` checks that its data folders are writable and that the evening job
+  can be removed before it removes anything else, and removes only the files this
+  product writes. It previously deleted the whole data folder, including files added
+  by someone else.
+- A failed install deletes only the folder it created, never one that replaced it.
+- `install.sh` compares the archive itself with the published hash. It previously
+  checked whichever file the checksum file named.
+- `install.sh` swaps versions through a new private folder, so it never removes
+  an existing one, and restores the previous version if it is interrupted.
+- Install and uninstall refuse a symlinked install folder even when its path ends in
+  a slash, which previously removed the folder it pointed to, and refuse command or
+  data folders inside the installation folder, which upgrades erased.
+- Install and uninstall reject symlinked ownership markers, and a failed fresh
+  install removes any command link it created.
+- Commands that leave a child process holding their output no longer hang a
+  check, and captured output is limited to 1 MiB.
 
 ## 0.3.0 - 2026-09-05
 

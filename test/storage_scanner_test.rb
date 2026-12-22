@@ -165,4 +165,65 @@ class StorageScannerTest < Minitest::Test
       assert_equal [1, 0], scan(home, sources).map { |item| item.fetch("file_count") }
     end
   end
+
+  def test_file_shared_by_protected_and_cache_data_is_not_reclaimable
+    in_tmpdir do |home|
+      %w[cache sessions].each { |name| FileUtils.mkdir_p(File.join(home, name)) }
+      File.write(File.join(home, "sessions", "file"), "x" * 8_192)
+      File.link(File.join(home, "sessions", "file"), File.join(home, "cache", "file"))
+      sources = [source, source(components: ["sessions"], classification: "historical", eligible: false)]
+
+      assert_equal [0, 1], scan(home, sources).map { |item| item.fetch("file_count") }
+    end
+  end
+
+  def test_unlistable_directory_makes_its_source_unknown
+    in_tmpdir do |home|
+      locked = File.join(home, "cache", "locked")
+      FileUtils.mkdir_p(locked)
+      File.chmod(0, locked)
+      assert_equal "unknown", scan(home).first.fetch("status")
+    ensure
+      File.chmod(0o700, locked)
+    end
+  end
+
+  def test_partly_read_protected_source_still_protects_its_shared_files
+    in_tmpdir do |home|
+      sessions = File.join(home, "sessions")
+      locked = File.join(sessions, "a-locked")
+      FileUtils.mkdir_p([File.join(home, "cache"), locked])
+      File.write(File.join(sessions, "file"), "x" * 8_192)
+      File.link(File.join(sessions, "file"), File.join(home, "cache", "file"))
+      File.chmod(0, locked)
+      sources = [source, source(components: ["sessions"], classification: "historical", eligible: false)]
+
+      cache, history = scan(home, sources)
+      assert_equal [0, "unknown"], [cache.fetch("file_count"), history.fetch("status")]
+    ensure
+      File.chmod(0o700, locked)
+    end
+  end
+
+  def test_unreachable_root_is_unknown_not_absent
+    in_tmpdir do |home|
+      parent = File.join(home, "parent")
+      FileUtils.mkdir_p(File.join(parent, "cache"))
+      File.chmod(0, parent)
+      assert_equal "unknown", scan(home, [source(components: %w[parent cache])]).first.fetch("status")
+    ensure
+      File.chmod(0o700, parent)
+    end
+  end
+
+  def test_differently_cased_folder_is_counted_in_its_own_source
+    in_tmpdir do |home|
+      FileUtils.mkdir_p(File.join(home, "root", "Cache"))
+      File.write(File.join(home, "root", "Cache", "file"), "x")
+      skip "case-sensitive volume" unless File.exist?(File.join(home, "root", "cache"))
+      sources = [source(components: %w[root cache]), source(components: ["root"], classification: "unclassified", eligible: false)]
+
+      assert_equal [1, 0], scan(home, sources).map { |item| item.fetch("file_count") }
+    end
+  end
 end

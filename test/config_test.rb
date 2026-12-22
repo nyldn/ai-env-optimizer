@@ -80,12 +80,12 @@ class ConfigTest < Minitest::Test
 
   def test_refuses_symlinked_config_target
     in_tmpdir do |dir|
-      data_dir = File.join(dir, "data")
-      FileUtils.mkdir_p(data_dir)
+      config = AIOptimizer::Config.new(data_dir: File.join(dir, "data"), default_workspace_root: dir)
+      config.save(config.defaults) # owned, so only the link can be the reason to refuse
       target = File.join(dir, "outside.json")
       File.write(target, "{}")
-      File.symlink(target, File.join(data_dir, "config.json"))
-      config = AIOptimizer::Config.new(data_dir: data_dir, default_workspace_root: dir)
+      File.delete(config.path)
+      File.symlink(target, config.path)
 
       assert_raises(AIOptimizer::OwnershipError) { config.save(config.defaults) }
       assert_equal "{}", File.read(target)
@@ -103,6 +103,122 @@ class ConfigTest < Minitest::Test
       assert_raises(AIOptimizer::OwnershipError) { config.save(config.defaults) }
       assert_equal "keep me", File.read(protected_file)
       refute File.exist?(config.manifest_path)
+    end
+  end
+
+  def test_values_of_the_wrong_type_are_configuration_errors
+    in_tmpdir do |dir|
+      config = AIOptimizer::Config.new(data_dir: File.join(dir, "data"), default_workspace_root: dir)
+      config.save(config.defaults)
+      [{ "workspace_root" => 5 }, { "schedule" => [] }].each do |values|
+        File.write(config.path, JSON.generate(values))
+        assert_raises(AIOptimizer::ConfigError) { config.load }
+      end
+    end
+  end
+
+  def test_unowned_directory_is_refused_without_changing_its_permissions
+    ["[]", JSON.generate("other" => { "owner" => "ai-env-optimizer" })].each do |manifest|
+      in_tmpdir do |dir|
+        data_dir = File.join(dir, "data")
+        Dir.mkdir(data_dir)
+        File.chmod(0o755, data_dir)
+        File.write(File.join(data_dir, "state-manifest.json"), manifest)
+        config = AIOptimizer::Config.new(data_dir: data_dir, default_workspace_root: dir)
+
+        assert_raises(AIOptimizer::OwnershipError) { config.claim }
+        assert_equal 0o755, File.stat(data_dir).mode & 0o777
+      end
+    end
+  end
+
+  def test_unreadable_configuration_is_a_configuration_error
+    in_tmpdir do |dir|
+      config = AIOptimizer::Config.new(data_dir: File.join(dir, "data"), default_workspace_root: dir)
+      config.save(config.defaults)
+      File.chmod(0, config.path)
+      assert_raises(AIOptimizer::ConfigError) { config.load }
+    end
+  end
+
+  def test_a_link_to_a_missing_configuration_is_not_an_absent_one
+    in_tmpdir do |dir|
+      config = AIOptimizer::Config.new(data_dir: File.join(dir, "data"), default_workspace_root: dir)
+      config.save(config.defaults)
+      File.delete(config.path)
+      File.symlink(File.join(dir, "missing"), config.path)
+      assert_raises(AIOptimizer::OwnershipError) { config.load }
+    end
+  end
+
+  def test_a_file_that_already_has_the_temporary_name_survives
+    in_tmpdir do |dir|
+      target = File.join(dir, "target")
+      existing = File.join(dir, ".target.#{Process.pid}.00000000.tmp")
+      File.write(existing, "keep")
+      SecureRandom.stub(:hex, "00000000") do
+        assert_raises(Errno::EEXIST) { AIOptimizer::TemporaryFile.replace(target, "new", 0o600) }
+      end
+      assert_equal ["keep", false], [File.read(existing), File.exist?(target)]
+    end
+  end
+
+  RECEIPT = {
+    "schema_version" => 1, "product" => "ai-env-optimizer", "generated_at" => "2026-10-01T01:00:00Z",
+    "status" => "passed", "exit_code" => 0, "summary" => { "pass" => 1 }
+  }.freeze
+  LAUNCHER = "ai-optimizer-maintenance-v1-0123456789ab"
+  LAUNCHER_TEXT = "#!/bin/sh\nexec '/opt/ai-optimizer' run-maintenance\n"
+
+  def legacy_state(dir, files)
+    files.each do |name, content|
+      path = File.join(dir, "data", name)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, content)
+    end
+    File.chmod(0o755, File.join(dir, "data"))
+    AIOptimizer::Config.new(data_dir: File.join(dir, "data"), default_workspace_root: dir)
+  end
+
+  def test_state_that_0_3_left_without_a_manifest_is_adopted
+    [
+      { "reports/latest-run.json" => JSON.generate(RECEIPT), "logs/daily.out.log" => "" }, # Homebrew service
+      { "bin/#{LAUNCHER}" => LAUNCHER_TEXT, "logs/daily.out.log" => "" }, # scheduled, not run yet
+      { "bin/#{LAUNCHER}" => LAUNCHER_TEXT, "reports/latest-run.json" => JSON.generate(RECEIPT) }
+    ].each do |files|
+      in_tmpdir do |dir|
+        config = legacy_state(dir, files)
+        config.claim
+        assert File.exist?(config.manifest_path)
+      end
+    end
+  end
+
+  def test_a_folder_that_only_resembles_old_state_is_refused_unchanged
+    receipt = JSON.generate(RECEIPT)
+    [
+      { "reports/latest-run.json" => JSON.generate("product" => "ai-env-optimizer", "mine" => 1) },
+      { "reports/latest-run.json" => receipt, "photos/one" => "keep" },
+      { "reports/latest-run.json" => receipt, "bin/tool" => "keep" },
+      { "bin/#{LAUNCHER}" => "#!/bin/sh\necho mine\n" },
+      { "logs/daily.out.log" => "" }
+    ].each do |files|
+      in_tmpdir do |dir|
+        config = legacy_state(dir, files)
+        assert_raises(AIOptimizer::OwnershipError) { config.claim }
+        assert_equal 0o755, File.stat(config.data_dir).mode & 0o777
+        files.each { |name, content| assert_equal content, File.read(File.join(config.data_dir, name)) }
+      end
+    end
+  end
+
+  def test_an_impossible_schedule_time_is_invalid
+    in_tmpdir do |dir|
+      config = AIOptimizer::Config.new(data_dir: File.join(dir, "data"), default_workspace_root: dir)
+      [{ "hour" => 99 }, { "minute" => 60 }, { "hour" => "21" }].each do |schedule|
+        config.save(config.defaults.merge("schedule" => schedule))
+        assert_raises(AIOptimizer::ConfigError) { config.load }
+      end
     end
   end
 end

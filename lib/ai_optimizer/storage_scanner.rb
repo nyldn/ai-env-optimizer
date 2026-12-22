@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require "find"
 require "set"
 
 module AIOptimizer
@@ -23,36 +22,35 @@ module AIOptimizer
 
     def scan
       seen = Set.new
-      sources.map { |source| measure(source, seen) }.freeze
+      # Protected data claims a shared inode first, so it is never called reclaimable.
+      eligible, protected_sources = sources.partition(&:cleanup_eligible?)
+      measured = (protected_sources + eligible).map { |source| [source, measure(source, seen)] }.to_h
+      sources.map { |source| measured.fetch(source) }.freeze
     end
 
     private
 
     def measure(source, seen)
-      return empty_measurement(source, "unknown") if source.symlinked_component?(home: home, data_dir: data_dir)
+      found = Set.new
+      if source.unavailable? || source.symlinked_component?(home: home, data_dir: data_dir)
+        return empty_measurement(source, "unknown")
+      end
 
       path = source.resolve(home: home, data_dir: data_dir)
-      return empty_measurement(source, "absent") unless File.exist?(path)
+      return empty_measurement(source, "absent") unless StorageWalk.present?(path)
 
       bytes = 0
       file_count = 0
       directory_count = 0
       buckets = empty_buckets
-      excluded = source.unclassified? ? classified_paths : []
+      excluded = source.unclassified? ? classified_locations : {}
 
-      Find.find(path) do |entry|
-        Find.prune if excluded.include?(entry)
-        stat = begin
-          File.lstat(entry)
-        rescue Errno::ENOENT
-          next # live tools delete temporary files mid-scan
-        end
+      StorageWalk.each(path, skip: excluded) do |_entry, stat|
         next if stat.symlink?
 
         identity = [stat.dev, stat.ino]
-        next if seen.include?(identity)
+        next if seen.include?(identity) || !found.add?(identity)
 
-        seen << identity
         allocated = allocated_bytes(stat)
         bytes += allocated
         buckets[bucket_for(stat)] += allocated
@@ -60,6 +58,7 @@ module AIOptimizer
         directory_count += 1 if stat.directory?
       end
 
+      seen.merge(found)
       base_measurement(source).merge(
         "status" => "complete",
         "allocated_bytes" => bytes,
@@ -68,12 +67,15 @@ module AIOptimizer
         "age_buckets" => buckets.freeze
       ).freeze
     rescue SystemCallError, OwnershipError
+      # A partly read protected source still protects what was found in it.
+      seen.merge(found) unless source.cleanup_eligible?
       empty_measurement(source, "unknown")
     end
 
-    def classified_paths
-      @classified_paths ||= sources.reject(&:unclassified?)
-                                   .map { |source| source.resolve(home: home, data_dir: data_dir) }.to_set
+    def classified_locations
+      @classified_locations ||= StorageWalk.identities(
+        sources.reject(&:unclassified?).map { |source| source.resolve(home: home, data_dir: data_dir) }
+      )
     end
 
     def empty_measurement(source, status)

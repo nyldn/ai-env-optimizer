@@ -10,7 +10,8 @@ module AIOptimizer
       return nil if value.nil?
 
       text = value.to_s.encode("UTF-8", invalid: :replace, undef: :replace, replace: "?")
-      text = text.gsub(home, "~") if home && !home.empty?
+      home = home.to_s.chomp("/")
+      text = text.gsub(/#{Regexp.escape(home)}(?![\w.-])/, "~") unless home.empty?
       text = text.gsub(%r{https?://[^\s]+}i, "[endpoint redacted]")
       text = text.gsub(/\bBearer\s+[^\s]+/i, "Bearer [redacted]")
       text = text.gsub(/\b(api[_-]?key|token|secret|password)\s*[:=]\s*[^\s,;]+/i, '\\1=[redacted]')

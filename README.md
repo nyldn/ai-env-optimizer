@@ -1,13 +1,12 @@
 # AI Environment Optimizer
 
 AI Environment Optimizer (`ai-env-optimizer`) is a read-only health check and
-narrowly owned maintenance layer
-for macOS AI coding environments. It makes Claude and Codex desktop apps,
-their standalone CLIs, MCP servers,
-skills, and Git workspaces understandable without uploading your configuration
-or silently changing third-party tools.
+narrowly owned maintenance layer for macOS AI coding environments. It makes Claude
+and Codex desktop apps, their standalone CLIs, MCP servers, skills, and Git
+workspaces understandable without uploading your configuration or silently changing
+third-party tools.
 
-Requires macOS 13 or later. Apple Silicon and Intel are both tested.
+Requires macOS 13 or later. Automated tests run on macOS 15, on Apple Silicon and Intel.
 
 ## Install and run in 30 seconds
 
@@ -19,13 +18,16 @@ ai-env-optimizer setup
 ai-env-optimizer doctor
 ```
 
-`setup` saves local defaults. It does not change Claude Code, Codex, MCP,
-skills, repositories, or launchd unless you explicitly add `--schedule`.
+`setup` saves local defaults. Running it again changes only what you pass:
+the workspace root with `--workspace-root`, or the schedule with `--schedule`. It
+does not change Claude Code, Codex, MCP, skills, or repositories, and it changes
+launchd only if you add `--schedule`.
 
 ## What you get
 
-- A credential-free `doctor` for macOS, PATH, Claude and Codex desktop bundles, standalone CLIs, optional
-  companion tools, MCP configuration health, skills, and product-owned state.
+- A credential-free `doctor` for macOS, PATH, Claude and Codex desktop bundles,
+  standalone CLIs, optional companion tools, MCP configuration health, skills, and
+  product-owned state.
 - A `scan` that summarizes Git workspace coverage without reporting repository
   names or file contents.
 - A privacy-safe storage inventory with protected-history classifications and
@@ -37,6 +39,10 @@ skills, repositories, or launchd unless you explicitly add `--schedule`.
 - Opt-in evening diagnostics through one product-owned user launch agent.
 - No telemetry and no autonomous code repair.
 
+Version 0.4.0 makes the evidence more accurate: MCP servers are counted by scope,
+skills that differ between tools are reported, and a check that could not complete is
+no longer shown as a pass. See the [changelog](CHANGELOG.md).
+
 Example:
 
 ```text
@@ -44,15 +50,24 @@ AI Environment Optimizer 0.4.0
 
 [PASS] system.macos - macOS is supported
 [PASS] tools.claude.present - Claude Code is available
-[WARN] tools.codex.present - Codex is not installed or not on PATH
+[WARN] tools.codex.present - Codex CLI is not installed or not on PATH
 [INFO] mcp.claude.configured - Claude Code MCP inventory inspected
 
 2 passed, 1 warning
 ```
 
+MCP counts cover the configuration files on this Mac: user, local, and
+`settings.json` scope for Claude Code, `.mcp.json` in projects Claude Code has
+recorded, and `~/.codex/config.toml` for Codex. Servers supplied by plugins,
+managed policy, or remote connectors are not counted, nor are a project's
+`.codex/config.toml` or locations set with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
+A project file that several projects share is counted once.
+
 Optional tools warn; they do not make the environment fail. A required product
 or platform failure exits 1. Use `--strict` when warnings should also fail
-automation.
+automation. Usage errors exit 2. Exit 3 means the command could not complete,
+which includes a cleanup refused because its preview expired or the affected
+application is open. `report` exits with the code of the recorded run.
 
 ## Commands
 
@@ -62,10 +77,10 @@ ai-env-optimizer doctor [--json] [--strict]
 ai-env-optimizer scan [--json] [--strict] [--workspace-root PATH]
 ai-env-optimizer agent-context [--json] [--strict] [--workspace-root PATH]
 ai-env-optimizer storage [--json] [--strict]
-ai-env-optimizer storage cleanup --dry-run [--older-than DAYS] [--min-size MB] [--json]
+ai-env-optimizer storage cleanup [--dry-run] [--older-than DAYS] [--min-size MB] [--json]
 ai-env-optimizer storage cleanup --apply TOKEN [--older-than DAYS] [--min-size MB] [--json]
 ai-env-optimizer report [--json]
-ai-env-optimizer schedule [--hour H] [--minute M]
+ai-env-optimizer schedule [--hour H] [--minute M] [--force-outside-window]
 ai-env-optimizer schedule status
 ai-env-optimizer unschedule
 ai-env-optimizer version
@@ -129,13 +144,21 @@ Start with a path-free inventory:
 ai-env-optimizer storage --json
 ```
 
-It reports aggregate allocated, protected, and potentially reclaimable bytes
-for known Claude, Codex, Claude-Mem, and product-owned locations.
-It also counts additional `~/.claude-*` and `~/.codex-*` profiles that contain
-their provider's configuration or login file, numbered so their names stay private, and an unclassified total for provider data the
-catalog does not recognize. Both are always protected.
-Sessions, transcripts, memories, worktrees, and active plugin state are protected
-and are never cleanup candidates. Inventory and preview do not write files.
+It reports aggregate allocated, protected, and potentially reclaimable bytes for known
+Claude, Codex, Claude-Mem, and product-owned locations. It also counts additional
+`~/.claude-*` and `~/.codex-*` profiles that contain their provider's configuration or
+login file, numbered so their names stay private, and an unclassified total for provider
+data the catalog does not recognize. Both are always protected. `~/.claude.json`,
+`~/Library/Logs/Claude`, and `~/Library/Caches/claude-cli-nodejs` are not measured.
+Sessions, transcripts, memories, worktrees, and active plugin state are protected and
+are never cleanup candidates. Inventory and preview do not write files.
+
+The reclaimable figure is an upper bound: preview selects only files older than
+the chosen age that have no other hard link, and only when a source holds enough
+of them. Copies that share space on APFS are counted in full. From its own data
+folder it selects only its two scheduler logs. If a location is a symlink or contains
+a folder you cannot list, it is reported as `UNKNOWN`, the totals exclude it, and the
+command exits 1.
 
 If reclaimable cache data is material, use this exact two-step loop:
 
@@ -144,13 +167,13 @@ ai-env-optimizer storage cleanup --dry-run --older-than 30 --min-size 100
 ai-env-optimizer storage cleanup --apply TOKEN --older-than 30 --min-size 100
 ```
 
-Preview reports only aggregate source IDs, counts, allocated bytes, and a
-candidate-set token. Apply recomputes the candidate set and requires the same
-filters and token. It refuses metadata drift, symlinks, running provider apps,
-cross-filesystem moves, and destinations it did not create. Eligible files are
-moved—not copied or deleted—into one private dated folder in `~/.Trash`, so
-they remain recoverable until the user empties Trash. The tool never empties
-Trash and has no unattended cleanup mode.
+Preview reports only aggregate source IDs, counts, allocated bytes, and a candidate-set
+token. Apply recomputes the candidate set and requires the same filters and token. It
+refuses metadata drift, symlinks, a cache that shares a folder with protected data,
+running provider apps, cross-filesystem moves, and destinations it did not create.
+Eligible files are moved, not copied or deleted, into one private dated folder in
+`~/.Trash`, so they remain recoverable until the user empties Trash. The tool never
+empties Trash and has no unattended cleanup mode.
 
 ## Evening maintenance
 
@@ -205,17 +228,18 @@ ai-env-optimizer unschedule
 
 ## Privacy and mutation boundary
 
-`doctor`, `scan`, `agent-context`, `storage`, and storage cleanup preview are
-read-only. Reports contain status identifiers, counts, tool versions, and
-remediation. They do not contain environment values, command arguments, MCP
-endpoints, tokens, workspace names, original storage paths, filenames, or file
-contents.
+`doctor`, `scan`, `agent-context`, `storage`, and storage cleanup preview are read-only.
+The first three run `--version` for the AI tools on PATH, and `scan` and `agent-context`
+also run `git status`. Reports contain status identifiers, counts, tool versions, and
+remediation. They do not contain environment values, command arguments, MCP endpoints,
+tokens, workspace names, original storage paths, filenames, or file contents.
 
 The only mutating commands are:
 
 - `setup`, which writes AI Environment Optimizer configuration;
 - `schedule`, which writes and bootstraps the exact launch agent above;
-- `unschedule`, which removes that exact launch agent;
+- `unschedule`, which removes that exact launch agent and records the change in
+  existing configuration;
 - `storage cleanup --apply TOKEN`, which moves only verified allowlisted cache
   candidates to a private folder in the current user's Trash and writes an
   aggregate owner-only receipt.
@@ -234,9 +258,9 @@ verifies the release archive before changing live paths:
 
 ```sh
 VERSION=0.4.0
-curl -fLO "https://github.com/nyldn/ai-env-optimizer/releases/download/v$VERSION/install.sh"
-curl -fLO "https://github.com/nyldn/ai-env-optimizer/releases/download/v$VERSION/install.sh.sha256"
-shasum -a 256 -c install.sh.sha256
+curl -fLO "https://github.com/nyldn/ai-env-optimizer/releases/download/v$VERSION/install.sh" &&
+curl -fLO "https://github.com/nyldn/ai-env-optimizer/releases/download/v$VERSION/install.sh.sha256" &&
+shasum -a 256 -c install.sh.sha256 &&
 bash install.sh --version "$VERSION"
 ```
 
@@ -249,7 +273,12 @@ exact zsh line to add.
 Homebrew:
 
 ```sh
-brew upgrade ai-env-optimizer
+brew upgrade nyldn/tap/ai-env-optimizer
+```
+
+To remove it:
+
+```sh
 brew services stop nyldn/tap/ai-env-optimizer
 brew uninstall ai-env-optimizer
 ```
@@ -257,14 +286,27 @@ brew uninstall ai-env-optimizer
 If you used `ai-env-optimizer schedule` instead, run `ai-env-optimizer unschedule`
 before uninstalling.
 
-Direct install:
+To upgrade a direct install, repeat the verified install above with the new version
+number. To remove it:
 
 ```sh
 ~/.local/share/ai-env-optimizer/scripts/uninstall.sh
 ```
 
+An install first made with v0.1 stays in `~/.local/share/ai-optimizer`; run
+`scripts/uninstall.sh` from there instead.
+
 Add `--keep-state` to retain AI Environment Optimizer configuration and reports.
-Uninstall removes only paths with product provenance.
+Uninstall removes the installation, its command links, and the state files the product
+writes. Anything else in its data folder is kept. If the evening job cannot be removed,
+was scheduled from another LaunchAgents folder, or the data folder is not writable, it
+stops and leaves the installation in place. Custom locations must be absolute paths, and
+the command and data folders must be outside the installation folder.
+
+To return a direct install to an earlier version, run that release's verified
+installer, for example `bash install.sh --version 0.3.0`. Configuration and
+reports are kept. The Homebrew tap publishes only the current version, so to go
+back, uninstall the formula and use the direct installer.
 
 ## Development
 

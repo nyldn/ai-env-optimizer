@@ -141,7 +141,7 @@ module AIOptimizer
         path = File.join(path, part)
         raise ConfigError if File.symlink?(path)
       end
-      unless File.exist?(path)
+      unless StorageWalk.present?(path)
         return Finding.new(
           id: "mcp.claude_desktop.configured", category: "mcp", status: "info",
           message: "No manual Claude Desktop MCP configuration was found",

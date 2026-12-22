@@ -15,7 +15,7 @@ module AIOptimizer
         ai-env-optimizer scan [--json] [--strict] [--workspace-root PATH]
         ai-env-optimizer agent-context [--json] [--strict] [--workspace-root PATH]
         ai-env-optimizer storage [--json] [--strict]
-        ai-env-optimizer storage cleanup --dry-run [--older-than DAYS] [--min-size MB] [--json]
+        ai-env-optimizer storage cleanup [--dry-run] [--older-than DAYS] [--min-size MB] [--json]
         ai-env-optimizer storage cleanup --apply TOKEN [--older-than DAYS] [--min-size MB] [--json]
         ai-env-optimizer report [--json]
         ai-env-optimizer schedule [--hour H] [--minute M] [--force-outside-window]
@@ -24,20 +24,31 @@ module AIOptimizer
         ai-env-optimizer version
         ai-env-optimizer help
 
-      doctor, scan, and agent-context are read-only. Scheduling is opt-in and owns only:
+      doctor, scan, agent-context, storage, and cleanup --dry-run are read-only.
+      Exit codes: 0 no required check failed, 1 findings need attention, 2 usage error, 3 could not complete.
+      Scheduling is opt-in and owns only:
         #{Scheduler::LABEL}
     HELP
 
     def self.start(argv, stdout: $stdout, stderr: $stderr, env: ENV)
       new(stdout: stdout, stderr: stderr, env: env).run(argv)
     rescue UsageError, OptionParser::ParseError => error
-      stderr.puts("Usage error: #{error.message}")
+      # Parser messages repeat what was typed, which can be a private path.
+      stderr.puts("Usage error: #{error.is_a?(UsageError) ? error.message : error.reason}")
       stderr.puts(HELP)
       2
+    rescue Interrupt
+      130 # Ruby would print a backtrace, which contains private paths
     rescue StandardError => error
+      # Only this product's own messages are known to be free of paths and names.
+      message = case error
+                when Error then error.message
+                when SystemCallError then error.class.new.message
+                else "unexpected #{error.class}"
+                end
       stderr.puts(
         "AI Environment Optimizer could not complete: " \
-        "#{Redactor.scrub(error.message, home: env["HOME"] || Dir.home)}"
+        "#{Redactor.scrub(message, home: env["HOME"] || Dir.home)}"
       )
       3
     end
@@ -72,14 +83,14 @@ module AIOptimizer
         run_schedule(args)
       when "unschedule"
         require_no_args(args)
-        update_schedule(false) { scheduler.unschedule }
+        run_unschedule
       when "report"
         run_report(args)
       when "run-maintenance"
         require_no_args(args)
         run_maintenance
       else
-        raise UsageError, "unknown command: #{command}"
+        raise UsageError, "unknown command"
       end
     end
 
@@ -111,13 +122,20 @@ module AIOptimizer
       parser.parse!(args)
       require_no_args(args)
 
-      workspace_root = File.expand_path(options[:workspace_root] || config.default_workspace_root)
-      raise UsageError, "workspace root must be an existing directory" unless Dir.exist?(workspace_root)
+      saved = begin
+        config.load
+      rescue ConfigError
+        config.defaults
+      end
+      workspace_root = expand_workspace(options[:workspace_root] || saved["workspace_root"])
+      raise UsageError, "workspace root must be an existing directory; choose one with --workspace-root" unless Dir.exist?(workspace_root)
 
-      values = config.defaults.merge("workspace_root" => workspace_root)
+      values = saved.merge("workspace_root" => workspace_root)
       @stdout.puts("AI Environment Optimizer will create:")
-      @stdout.puts("  #{display_path(config.path)}")
-      @stdout.puts("Workspace root: #{display_path(workspace_root)}")
+      # Only the standard location is shown; chosen paths can contain private names.
+      standard = config.data_dir == Config.default_data_dir(home_dir)
+      @stdout.puts("  #{standard ? display_path(config.path) : "config.json in the data folder you chose"}")
+      @stdout.puts("Workspace root: #{workspace_root == File.join(home_dir, "git") ? "~/git" : "saved as given"}")
       config.save(values)
       if options[:schedule]
         scheduler.schedule(hour: 21, minute: 0)
@@ -210,6 +228,13 @@ module AIOptimizer
       else
         summary = plan.to_h.fetch("summary")
         @stdout.puts("Cleanup preview: #{summary.fetch("candidate_files")} files, #{summary.fetch("allocated_bytes")} allocated bytes")
+        plan.to_h.fetch("sources").each do |source|
+          @stdout.puts("  #{source.fetch("id")}: #{source.fetch("candidate_files")} files, #{source.fetch("allocated_bytes")} allocated bytes")
+        end
+        if plan.candidates.empty?
+          @stdout.puts("Nothing is eligible for cleanup.")
+          return 0
+        end
         @stdout.puts("Token: #{plan.token}")
         @stdout.puts(
           "Apply: ai-env-optimizer storage cleanup --apply #{plan.token} " \
@@ -256,29 +281,39 @@ module AIOptimizer
       end
       parser.parse!(args)
       require_no_args(args)
+      values = nil
       state = scheduler.schedule(
         hour: options[:hour],
         minute: options[:minute],
         force_outside_window: options[:force]
-      )
-      values = config.load
-      values["schedule"] = {
-        "enabled" => true,
-        "hour" => options[:hour],
-        "minute" => options[:minute]
-      }
-      config.save(values)
+      ) do
+        # Damaged configuration stops the request before launchd changes.
+        config.claim
+        values = config.load
+      end
+      values["schedule"] = { "enabled" => true, "hour" => options[:hour], "minute" => options[:minute] }
+      begin
+        config.save(values)
+      rescue Error, SystemCallError
+        raise InternalError, "the evening job is active, but its configuration could not be saved; run schedule again"
+      end
       @stdout.puts("Scheduled #{state.fetch("label")} at #{format("%02d:%02d", options[:hour], options[:minute])} local time.")
       0
     end
 
-    def update_schedule(enabled)
-      yield
-      values = config.load
-      current = values.fetch("schedule", {})
-      values["schedule"] = current.merge("enabled" => enabled)
-      config.save(values)
-      @stdout.puts(enabled ? "Schedule enabled." : "Schedule removed.")
+    def run_unschedule
+      scheduler.unschedule
+      begin
+        if StorageWalk.present?(config.path)
+          values = config.load
+          values["schedule"] = values.fetch("schedule").merge("enabled" => false)
+          config.save(values)
+        end
+      rescue ConfigError, OwnershipError, SystemCallError
+        # The job is already gone; damaged state must not make that look like a failure.
+        @stderr.puts("Saved configuration could not be updated; run ai-env-optimizer doctor.")
+      end
+      @stdout.puts("Schedule removed.")
       0
     end
 
@@ -286,24 +321,25 @@ module AIOptimizer
       options = { json: false }
       OptionParser.new { |opts| opts.on("--json") { options[:json] = true } }.parse!(args)
       require_no_args(args)
-      path = File.join(data_dir, "reports", "latest-run.json")
-      unless File.file?(path) && !File.symlink?(path)
+      payload = Maintenance.latest_receipt(data_dir)
+      if payload.nil?
         @stdout.puts(options[:json] ? JSON.generate("status" => "no_report") : "No scheduled-run report yet.")
         return 0
       end
-      payload = JSON.parse(File.binread(path))
       if options[:json]
         @stdout.puts(JSON.generate(payload))
       else
-        @stdout.puts("Latest maintenance: #{payload.fetch("status", "unknown")}")
-        @stdout.puts("Generated: #{payload.fetch("generated_at", "unknown")}")
+        @stdout.puts("Latest maintenance: #{payload.fetch("status")}")
+        @stdout.puts("Generated: #{payload.fetch("generated_at")}")
+        if (storage = payload["storage"])
+          @stdout.puts("Storage: #{storage.fetch("status")}, #{storage.fetch("unknown_sources", 0)} unknown locations")
+        end
       end
-      payload.fetch("exit_code", 0).to_i
-    rescue JSON::ParserError
-      raise InternalError, "latest report is invalid"
+      payload.fetch("exit_code")
     end
 
     def run_maintenance
+      config.claim
       maintenance = Maintenance.new(
         data_dir: data_dir,
         doctor: -> { Scanner.new(build_context(nil)).run },
@@ -322,20 +358,26 @@ module AIOptimizer
       rescue ConfigError, OwnershipError
         config.defaults
       end
-      workspace_root = File.expand_path(workspace_override || values.fetch("workspace_root"))
+      workspace_root = expand_workspace(workspace_override || values.fetch("workspace_root"))
       architecture_result = runner.run(["/usr/bin/uname", "-m"], timeout: 3)
       version_result = runner.run(["/usr/bin/sw_vers", "-productVersion"], timeout: 3)
       CheckContext.new(
-        home: Dir.home,
+        home: home_dir,
         data_dir: data_dir,
         workspace_root: workspace_root,
         path: @env.fetch("PATH", ""),
         runner: runner,
         platform: RbConfig::CONFIG.fetch("host_os", ""),
         architecture: architecture_result.success? ? architecture_result.stdout.strip : "unknown",
-        macos_version: version_result.success? ? version_result.stdout.strip : "0",
+        macos_version: version_result.success? ? version_result.stdout.strip : "",
         application_roots: ["/Applications", File.join(home_dir, "Applications")]
       )
+    end
+
+    def expand_workspace(path)
+      File.expand_path(path)
+    rescue ArgumentError
+      raise UsageError, "workspace root is not a usable path"
     end
 
     def build_storage_report

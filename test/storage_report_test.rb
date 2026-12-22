@@ -71,4 +71,26 @@ class StorageReportTest < Minitest::Test
     assert_equal 4_096, report.summary.fetch("protected_bytes")
     assert_includes report.to_text, "Unclassified (included in protected): 2.0 KiB"
   end
+
+  def test_threshold_and_incomplete_totals_are_explained
+    over = AIOptimizer::StorageReport.new(measurements, warning_bytes: 1)
+    assert_equal [1, true], over.to_h.values_at("warning_bytes", "over_warning_threshold")
+    assert_includes over.to_text, "--strict exits 1"
+
+    under = AIOptimizer::StorageReport.new(measurements, warning_bytes: 10_000)
+    assert_equal false, under.to_h.fetch("over_warning_threshold")
+    refute_includes under.to_text, "Note:"
+    refute_includes under.to_text, "Next:"
+
+    unknown = AIOptimizer::StorageReport.new([measurements.first.merge("status" => "unknown")], warning_bytes: 10_000)
+    assert_includes unknown.to_text, "totals are incomplete"
+  end
+
+  def test_a_total_equal_to_the_threshold_does_not_exceed_it
+    [[1, false], [2, true]].each do |bytes, over|
+      report = AIOptimizer::StorageReport.new([], warning_bytes: 1)
+      report.define_singleton_method(:summary) { { "allocated_bytes" => bytes } }
+      assert_equal over, report.over_warning_threshold?
+    end
+  end
 end
