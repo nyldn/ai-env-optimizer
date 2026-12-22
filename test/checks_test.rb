@@ -952,4 +952,30 @@ class ChecksTest < Minitest::Test
       assert_includes finding_for(dir, "skills.inventory").detail, "1 names shared across tool roots (1 linked to one file, 0 with matching SKILL.md, 0 with different"
     end
   end
+
+  def test_a_touched_file_behind_a_filter_is_not_called_a_change
+    in_tmpdir do |dir|
+      repo = filtered_repository(File.join(dir, "repo"), "tr a-z A-Z", workspace: false)
+      git = ["/usr/bin/git", "-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+      File.write(File.join(repo, "plain"), "one")
+      File.write(File.join(repo, "file"), "two")
+      assert system(*git, "add", ".")
+      assert system(*git, "commit", "-q", "-m", "filtered")
+      File.utime(Time.now + 60, Time.now + 60, File.join(repo, "file"))
+      scan = -> { finding_for(dir, "workspaces.inventory", runner: AIOptimizer::CommandRunner.new, engine: AIOptimizer::Scanner).detail }
+      assert_includes scan.call, "0 with tracked changes; 1 could not be checked"
+      File.write(File.join(repo, "plain"), "changed")
+      assert_includes scan.call, "1 with tracked changes"
+    end
+  end
+
+  def test_an_unknown_account_on_path_does_not_hide_other_tools
+    in_tmpdir do |dir|
+      executable = File.join(dir, "codex")
+      File.write(executable, "fixture")
+      File.chmod(0o755, executable)
+      assert_equal "Codex is available", finding_for(dir, "tools.codex.present", path: "~no-such-account/bin:#{dir}",
+        runner: TestSupport::FakeCommandRunner.new("#{executable} --version" => { stdout: "codex 1.2.3", stderr: "", status: 0 })).message
+    end
+  end
 end

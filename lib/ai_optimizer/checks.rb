@@ -38,7 +38,7 @@ module AIOptimizer
       seen = {}
       path.split(File::PATH_SEPARATOR).each_with_object([]) do |directory, matches|
         # Relative entries mean the current folder, and a scan must not run a file from there.
-        next unless directory.start_with?("/", "~")
+        next unless directory.start_with?("/", "~/")
 
         candidate = File.expand_path(File.join(directory, name))
         next unless File.file?(candidate) && File.executable?(candidate)
@@ -561,7 +561,7 @@ module AIOptimizer
           "#{"; #{unopened} folders could not be opened" if unopened.positive?}",
         remediation: if unchecked.positive?
                        "Run git status in each workspace to find the ones that fail or take over 8 seconds. " \
-                         "A workspace also stays unchecked when a configured content filter cannot be turned off."
+                         "A workspace also stays unchecked when only files with a content filter, such as Git LFS, may have changed."
                      elsif unopened.positive?
                        "Restore access to the folders your user cannot open, or choose another --workspace-root."
                      elsif repos.empty?
@@ -597,7 +597,8 @@ module AIOptimizer
          .merge(GIT_ISOLATION, "GIT_CEILING_DIRECTORIES" => parent)
     end
 
-    # Returns nil, so the workspace counts as unchecked, unless every filter can be turned off.
+    # Returns nil, so the workspace counts as unchecked, unless every filter can be turned off
+    # and a change is found without comparing files whose filter was needed.
     def git_status(repo)
       names = filter_names(repo)
       return nil unless names
@@ -605,7 +606,14 @@ module AIOptimizer
       disabled = names.flat_map do |name|
         ["-c", "filter.#{name}.clean=", "-c", "filter.#{name}.process=", "-c", "filter.#{name}.required=false"]
       end
-      @context.runner.run(GIT_STATUS_PREFIX + disabled + ["-C", repo] + GIT_STATUS, timeout: 8, env: git_environment(repo))
+      command = GIT_STATUS_PREFIX + disabled + ["-C", repo] + GIT_STATUS
+      result = @context.runner.run(command, timeout: 8, env: git_environment(repo))
+      return result if names.empty? || !result.success? || result.stdout.to_s.empty?
+
+      # Without its filter, an unchanged file can look changed.
+      unfiltered = names.map { |name| ":(exclude,attr:filter=#{name})" }
+      proven = @context.runner.run(command + ["--", "."] + unfiltered, timeout: 8, env: git_environment(repo))
+      proven unless proven.success? && proven.stdout.to_s.empty?
     end
 
     # Content filters such as Git LFS store objects when git status runs them.

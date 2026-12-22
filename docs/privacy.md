@@ -19,7 +19,7 @@ The doctor may inspect:
   A workspace whose filters cannot all be disabled is reported as unchecked, and
   uncommitted changes inside submodules are not looked for. Git may not contact a
   remote, so a partial clone that lacks the needed objects is unchecked too;
-  a filtered file whose timestamp changed can count as a tracked change;
+  so is one where only files with a content filter may have changed;
 - AI Environment Optimizer-owned configuration and launchd state.
 - aggregate allocated bytes and age buckets for a fixed catalog of AI-related
   storage locations and additional `~/.claude-*` and `~/.codex-*` profiles.
@@ -73,3 +73,8 @@ directory-descriptor-relative rename API. Provider-process refusal, allowlisted
 roots, fresh private destinations, and recoverability through Trash bound this
 residual race; it is not a protection against a hostile process already
 running as the same macOS user.
+
+Before cleanup, links in protected folders are checked for ones that lead into a
+cache, but links found behind those links are not followed. Data stored in a
+provider's cache and reached only through two or more links can therefore be moved,
+and stays recoverable from Trash.

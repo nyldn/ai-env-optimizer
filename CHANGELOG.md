@@ -24,7 +24,8 @@ Accurate MCP, skill, and workspace evidence:
 - Run `git status` without optional locks, monitor hooks, content filters, or the
   caller's Git settings, including tracing, so a scan never rewrites an index or
   checks another repository. A workspace whose filters cannot be disabled is reported
-  as unchecked, and submodules are compared by commit only.
+  as unchecked, and so is one where only filtered files, such as Git LFS files, may
+  have changed. Submodules are compared by commit only.
 - Count `.claude/CLAUDE.md` as agent instructions.
 - Report only a version number that a tool's `--version` output names as its own.
 - Accept Claude Code skills without a header, `name`, or `description`, all of which

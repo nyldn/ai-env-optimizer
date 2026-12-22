@@ -133,8 +133,9 @@ rollback() {
 cleanup() {
   # The work directory holds the previous version, so it stays if that cannot be put back.
   rollback || return
-  rm -rf "${TEMP_DIR:?}"
-  [ -z "$WORK_DIR" ] || rm -rf "${WORK_DIR:?}"
+  rm -rf "${TEMP_DIR:?}" 2>/dev/null || true
+  [ -z "$WORK_DIR" ] || rm -rf "${WORK_DIR:?}" 2>/dev/null ||
+    echo "Old files remain in a .ai-env-optimizer-install folder next to the install location. Check their permissions, then delete it." >&2
 }
 # Only standard locations are shown; a custom path can contain a private name.
 display() {

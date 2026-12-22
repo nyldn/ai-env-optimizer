@@ -225,7 +225,21 @@ class CLITest < Minitest::Test
         _stdout, stderr, status = run_cli(*arguments, env: env)
         assert_equal 0, status.exitstatus, stderr
       end
+
+      old = File.join(app, "Cache.noindex", "old")
+      File.binwrite(old, "x" * 1024 * 1024)
+      File.utime(Time.now - 90 * 86_400, Time.now - 90 * 86_400, old)
+      stdout, stderr, = run_cli("storage", "cleanup", "--dry-run", "--min-size", "1", "--json", env: env)
+      assert_equal 1, JSON.parse(stdout).fetch("summary").fetch("candidate_files"), stderr
     end
+  end
+
+  def test_an_interrupted_command_prints_no_backtrace
+    stderr = StringIO.new
+    env = Object.new
+    env.define_singleton_method(:[]) { |_name| raise Interrupt }
+    assert_equal 130, AIOptimizer::CLI.start(["doctor"], stdout: StringIO.new, stderr: stderr, env: env)
+    assert_empty stderr.string
   end
 
   def test_storage_with_an_unreadable_folder_is_unknown_and_exits_one

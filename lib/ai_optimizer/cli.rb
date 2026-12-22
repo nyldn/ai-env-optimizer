@@ -37,6 +37,8 @@ module AIOptimizer
       stderr.puts("Usage error: #{error.is_a?(UsageError) ? error.message : error.reason}")
       stderr.puts(HELP)
       2
+    rescue Interrupt
+      130 # Ruby would print a backtrace, which contains private paths
     rescue StandardError => error
       # Only this product's own messages are known to be free of paths and names.
       message = case error
