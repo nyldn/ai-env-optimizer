@@ -200,7 +200,6 @@ module AIOptimizer
       hidden = report.findings.flat_map(&:unchecked)
       hidden << "storage.size" if problems.key?("storage.unknown_sources")
       hidden.push("storage.size", "storage.unknown_sources") if problems.key?("storage.inventory")
-      hidden << "disk." if @disk && receipt["disk"].nil?
       hidden << "workspaces." if checked.none? { |id| id.start_with?("workspaces.") } # only a scan looks at them
       hidden << "disk.reclaimable" if problems.key?("disk.preview") || (receipt["disk"] || {}).fetch("unknown_sizes", 0).positive?
       still_open = previous.select { |id, _status| !checked.include?(id) && id.start_with?(*hidden) }
