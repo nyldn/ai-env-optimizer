@@ -328,7 +328,7 @@ class ChecksTest < Minitest::Test
     end
   end
 
-  def test_only_shared_skills_with_different_content_warn
+  def test_only_shared_skills_with_different_content_are_reported
     in_tmpdir do |dir|
       source = write_skill(dir, ".agents", "linked", "same")
       FileUtils.mkdir_p(File.join(dir, ".claude", "skills"))
@@ -342,7 +342,7 @@ class ChecksTest < Minitest::Test
 
       [".claude", ".codex"].each { |root| write_skill(dir, root, "private-drift", root) }
       divergent = finding_for(dir, "skills.divergent_copies")
-      assert_equal "warn", divergent.status
+      assert_equal "info", divergent.status
       assert_includes divergent.detail, "1 shared skill name"
       refute_includes divergent.to_h.to_s, "private-drift"
     end
@@ -486,14 +486,15 @@ class ChecksTest < Minitest::Test
   end
 
   def test_version_output_other_than_a_number_is_not_reported
+    unavailable = "version unavailable, so known faults were not looked for"
     in_tmpdir do |dir|
       executable = File.join(dir, "codex")
       File.write(executable, "fixture")
       File.chmod(0o755, executable)
-      { "codex-cli 1.2.3 (/private/customer)" => "1.2.3", "loaded /private/customer" => "version unavailable",
-        "Node 22.1.0" => "version unavailable", "account 1234.5678.90" => "version unavailable",
-        "codex account 1234.5678.90\ncodex-cli 1.2.3" => "1.2.3", "codex wrapper using Node 22.1.0, codex-cli 1.2.3" => "version unavailable",
-        "codex 1.2.3-nightly" => "1.2.3-nightly", "codex 1.2.3\n" => "1.2.3" }.each do |output, detail|
+      { "codex-cli 1.2.3 (/private/customer)" => "1.2.3", "loaded /private/customer" => unavailable,
+        "Node 22.1.0" => unavailable, "account 1234.5678.90" => unavailable,
+        "codex account 1234.5678.90\ncodex-cli 1.2.3" => "1.2.3", "codex wrapper using Node 22.1.0, codex-cli 1.2.3" => unavailable,
+        "codex 1.2.3-nightly" => "1.2.3-nightly", "codex 1.2.3\n" => "1.2.3", "codex-cli 1.2.3+private.1" => "1.2.3" }.each do |output, detail|
         runner = TestSupport::FakeCommandRunner.new("#{executable} --version" => { stdout: output, stderr: "", status: 0 })
         assert_equal detail, finding_for(dir, "tools.codex.present", path: dir, runner: runner).detail
       end
@@ -613,7 +614,7 @@ class ChecksTest < Minitest::Test
   def test_empty_claude_mem_cache_directory_is_not_an_installation
     in_tmpdir do |dir|
       FileUtils.mkdir_p(File.join(dir, ".claude", "plugins", "cache", "vendor", "claude-mem", "1.0.0"))
-      assert_equal "warn", finding_for(dir, "tools.claude_mem.present").status
+      assert_equal "info", finding_for(dir, "tools.claude_mem.present").status
     end
   end
 
@@ -846,14 +847,14 @@ class ChecksTest < Minitest::Test
   def test_workspace_is_unchecked_when_its_filters_cannot_be_turned_off
     lookup = "config --name-only --get-regexp ^filter\\..*\\.(clean|process)$"
     [{ status: 128, stdout: "" }, { status: 124, stdout: "", timed_out: true },
-     { status: 0, stdout: "filter.odd name.clean\n" }, { status: 0, stdout: "filter.a.clean\n" * 200 }].each do |result|
+     { status: 0, stdout: "filter.odd name.clean\n" }, { status: 0, stdout: "filter.a.clean\n", incomplete: true }].each do |result|
       in_tmpdir do |dir|
         repo = File.join(dir, "repo")
         FileUtils.mkdir_p(File.join(repo, ".git"))
         runner = TestSupport::FakeCommandRunner.new("/usr/bin/git -C #{repo} #{lookup}" => { stderr: "" }.merge(result))
 
         assert_includes finding_for(dir, "workspaces.inventory", runner: runner, engine: AIOptimizer::Scanner).detail, "1 could not be checked"
-        refute(runner.calls.any? { |call| call.fetch(:argv).include?("status") })
+        refute(runner.calls.any? { |call| call.fetch(:argv).include?("--porcelain") })
       end
     end
   end

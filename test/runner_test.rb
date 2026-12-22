@@ -72,6 +72,12 @@ class RunnerTest < Minitest::Test
     assert_equal "~/x /Users/alice/x ~", AIOptimizer::Redactor.scrub("/Users/al/x /Users/alice/x /Users/al", home: "/Users/al")
   end
 
+  def test_output_longer_than_a_report_detail_is_complete
+    result = AIOptimizer::CommandRunner.new.run(["/usr/bin/ruby", "-e", "puts 'x' * 5000, 'last'"])
+    assert_equal "last", result.stdout.lines.last.chomp
+    refute result.incomplete
+  end
+
   def test_output_beyond_the_limit_is_reported_as_incomplete
     limit = AIOptimizer::CommandRunner::MAX_CAPTURE_BYTES
     [[limit, false], [limit + 1, true]].each do |bytes, incomplete|

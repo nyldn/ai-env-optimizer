@@ -221,4 +221,45 @@ class ConfigTest < Minitest::Test
       end
     end
   end
+
+  def test_claiming_the_data_folder_removes_inherited_access
+    in_tmpdir do |dir|
+      data = File.join(dir, "data")
+      Dir.mkdir(data)
+      assert system("/bin/chmod", "+a", "everyone allow list,search,add_file,delete_child,file_inherit,directory_inherit", data)
+      FileUtils.mkdir_p(File.join(data, "logs"))
+      AIOptimizer::TemporaryFile.create(data, "x", "", 0o600).tap { |path| File.delete(path) }
+      File.delete(*Dir.glob(File.join(data, "logs", "*")))
+      Dir.rmdir(File.join(data, "logs"))
+      AIOptimizer::Config.new(data_dir: data).claim
+      FileUtils.mkdir_p(File.join(data, "logs"))
+      listing, = Open3.capture2("/bin/ls", "-lde", data, File.join(data, "logs"))
+      refute_includes listing, "allow"
+    end
+  end
+
+  def test_a_volume_without_access_lists_can_be_written_to
+    in_tmpdir do |dir|
+      path = File.join(dir, "file")
+      File.write(path, "x")
+      AIOptimizer::TemporaryFile.stub(:system, false) do
+        assert_nil AIOptimizer::TemporaryFile.remove_access_lists(path)
+        assert system("/bin/chmod", "+a", "everyone allow read", path)
+        assert_raises(Errno::EPERM) { AIOptimizer::TemporaryFile.remove_access_lists(path) }
+      end
+    end
+  end
+
+  def test_claiming_the_data_folder_leaves_folders_behind_a_link_alone
+    in_tmpdir do |dir|
+      config = AIOptimizer::Config.new(data_dir: File.join(dir, "data"))
+      config.claim
+      other = File.join(dir, "other", "history")
+      FileUtils.mkdir_p(other)
+      assert system("/bin/chmod", "+a", "everyone allow list", other)
+      File.symlink(File.dirname(other), File.join(dir, "data", "reports"))
+      config.claim
+      assert_includes Open3.capture2("/bin/ls", "-lde", other).first, "allow"
+    end
+  end
 end

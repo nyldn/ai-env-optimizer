@@ -48,6 +48,7 @@ module AIOptimizer
       begin
         Dir.mkdir(destination, 0o700)
         File.chmod(0o700, destination)
+        TemporaryFile.remove_access_lists(destination)
       rescue Errno::EEXIST # another cleanup owns the folder and the receipt
         raise OwnershipError, "cleanup Trash destination already exists"
       rescue SystemCallError

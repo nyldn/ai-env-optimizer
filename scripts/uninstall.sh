@@ -145,6 +145,9 @@ remove_state() {
     rmdir "${DATA_DIR:?}/${folder:?}" 2>/dev/null || true
   done
   rm -f "${DATA_DIR:?}/config.json" || return 1
+  if [ -f "${DATA_DIR:?}/disk-preview.json" ] && grep -q '^{"previewed_at":' "${DATA_DIR:?}/disk-preview.json"; then
+    rm -f "${DATA_DIR:?}/disk-preview.json" || return 1
+  fi
   if [ -n "$(find "${DATA_DIR:?}" -mindepth 1 -maxdepth 1 ! -name state-manifest.json -print -quit)" ]; then
     echo "Kept $(display "$DATA_DIR" data): it contains files AI Environment Optimizer did not create."
   else

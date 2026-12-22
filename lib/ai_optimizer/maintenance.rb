@@ -6,9 +6,12 @@ require "time"
 
 module AIOptimizer
   class Maintenance
-    RECEIPT_KEYS = %w[schema_version product compatibility generated_at status exit_code summary storage problems changes reason].freeze
+    RECEIPT_KEYS = %w[schema_version product compatibility generated_at status exit_code summary storage disk problems changes reason].freeze
     RECEIPT_EXIT_CODES = { "passed" => 0, "failed" => 1, "unknown" => 3, "skipped_outside_window" => 0 }.freeze
     STORAGE_KEYS = %w[allocated_bytes protected_bytes reclaimable_bytes unknown_sources].freeze
+    DISK_KEYS = %w[status items reclaimable_bytes unknown_sizes checked_at].freeze
+    DISK_WARNING_BYTES = 5 * 1000**3
+    DISK_PREVIEW_SECONDS = 13 * 43_200 # half a day less than a week, so the weekday stays the same
     HISTORY_DAYS = 30
     HISTORY_NAME = /\Arun-\d{8}T\d{6}Z\.json\z/.freeze
     PROBLEM_ID = /\A[a-z0-9_.]+\z/.freeze
@@ -17,8 +20,8 @@ module AIOptimizer
 
     attr_reader :data_dir
 
-    # Returns the last receipt, or nil if there is none. Only a receipt this product
-    # could have written is returned, so the report can never repeat other content.
+    # Returns the last receipt, or nil if there is none. Only the shape this product writes is
+    # accepted, which keeps other content out of the report but does not prove who wrote it.
     def self.latest_receipt(data_dir)
       read_receipt(data_dir, "reports", "latest-run.json")
     end
@@ -94,7 +97,7 @@ module AIOptimizer
         counts?(receipt["summary"], Finding::STATUSES) && storage.is_a?(Hash) &&
         %w[healthy warning unknown].include?(storage["status"]) &&
         counts?(storage.reject { |key, _value| key == "status" }, STORAGE_KEYS) &&
-        problems?(receipt.fetch("problems", {})) && changes?(receipt["changes"]) &&
+        disk?(receipt["disk"]) && problems?(receipt.fetch("problems", {})) && changes?(receipt["changes"]) &&
         (!receipt.key?("reason") || receipt["reason"].to_s.match?(REASON))
     end
     private_class_method :valid_receipt?
@@ -103,6 +106,15 @@ module AIOptimizer
       value.is_a?(Hash) && (value.keys - keys).empty? && value.values.all? { |count| count.is_a?(Integer) && count >= 0 }
     end
     private_class_method :counts?
+
+    def self.disk?(value)
+      return true if value.nil?
+
+      value.is_a?(Hash) && %w[complete unknown].include?(value["status"]) && (value.keys - DISK_KEYS).empty? &&
+        counts?(value.reject { |key, _item| %w[status checked_at].include?(key) }, DISK_KEYS) &&
+        value["checked_at"].to_s.match?(/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\z/)
+    end
+    private_class_method :disk?
 
     def self.problems?(value)
       value.is_a?(Hash) && ids?(value.keys) && value.values.all? { |status| PROBLEM_RANKS.key?(status) }
@@ -119,13 +131,14 @@ module AIOptimizer
     end
     private_class_method :ids?
 
-    def initialize(data_dir:, clock: -> { Time.now }, doctor: nil, storage: nil,
+    def initialize(data_dir:, clock: -> { Time.now }, doctor: nil, storage: nil, disk: nil,
                    warning_bytes: Config::DEFAULT_STORAGE_WARNING_BYTES,
                    notifier: ->(_message) {})
       @data_dir = File.expand_path(data_dir)
       @clock = clock
       @doctor = doctor
       @storage = storage
+      @disk = disk
       @notifier = notifier
       @warning_bytes = if warning_bytes.is_a?(Integer) && warning_bytes.positive?
                          warning_bytes
@@ -176,26 +189,36 @@ module AIOptimizer
         "summary" => report.summary
       )
       receipt = receipt.merge("storage" => storage_summary) if @storage
-      problems = problems_in(report, receipt["storage"])
       last = self.class.last_completed(data_dir, time)
+      receipt = receipt.merge("disk" => disk_summary(last && last["disk"], time)) if @disk
+      problems = problems_in(report, receipt["storage"], receipt["disk"])
       return receipt.merge("problems" => problems, "changes" => nil) unless last
 
       previous = last.fetch("problems")
+      previous = previous.reject { |id, _status| id.start_with?("disk.") } unless @disk # turned off is not resolved
       checked = report.findings.map(&:id)
       hidden = report.findings.flat_map(&:unchecked)
       hidden << "storage.size" if problems.key?("storage.unknown_sources")
+      hidden.push("storage.size", "storage.unknown_sources") if problems.key?("storage.inventory")
+      hidden << "workspaces." if checked.none? { |id| id.start_with?("workspaces.") } # only a scan looks at them
+      hidden << "disk.reclaimable" if problems.key?("disk.preview") || (receipt["disk"] || {}).fetch("unknown_sizes", 0).positive?
       still_open = previous.select { |id, _status| !checked.include?(id) && id.start_with?(*hidden) }
       current = still_open.merge(problems)
       receipt.merge("problems" => current, "changes" => changes_between(previous, current))
     end
 
-    def problems_in(report, storage)
+    def problems_in(report, storage, disk)
       problems = report.findings.select { |finding| PROBLEM_RANKS.key?(finding.status) }
                        .map { |finding| [finding.id, finding.status] }.to_h
+      if disk
+        problems["disk.preview"] = "unknown" if disk.fetch("status") == "unknown"
+        problems["disk.reclaimable"] = "warn" if disk.fetch("reclaimable_bytes", 0) >= DISK_WARNING_BYTES
+      end
       return problems unless storage
 
       problems["storage.size"] = "warn" if storage.fetch("status") == "warning"
-      problems["storage.unknown_sources"] = "unknown" if storage.fetch("unknown_sources").positive?
+      problems["storage.inventory"] = "unknown" unless storage.key?("unknown_sources")
+      problems["storage.unknown_sources"] = "unknown" if storage.fetch("unknown_sources", 0).positive?
       problems
     end
 
@@ -249,6 +272,23 @@ module AIOptimizer
         "reclaimable_bytes" => nonnegative_integer(summary, "reclaimable_bytes"),
         "unknown_sources" => unknown
       }
+    rescue StandardError
+      { "status" => "unknown" } # the findings of the other checks are still worth keeping
+    end
+
+    # The preview takes minutes at launchd's low priority, so a complete one is kept for a week.
+    def disk_summary(previous, time)
+      if previous && previous["status"] == "complete"
+        age = time - Time.iso8601(previous.fetch("checked_at"))
+        return previous if age.between?(0, DISK_PREVIEW_SECONDS)
+      end
+      preview = @disk.call
+      { "status" => "complete", "items" => preview.fetch("items"),
+        "reclaimable_bytes" => preview.fetch("reclaimable_bytes"), "unknown_sizes" => preview.fetch("unknown_sizes"), "checked_at" => time.getutc.iso8601 }
+    rescue DiskCleanup::Busy
+      previous # somebody is using disk right now; the next evening tries again
+    rescue StandardError
+      { "status" => "unknown", "checked_at" => time.getutc.iso8601 }
     end
 
     def nonnegative_integer(summary, key)

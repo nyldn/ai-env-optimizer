@@ -119,14 +119,14 @@ class MaintenanceTest < Minitest::Test
     end)
   end
 
-  def nightly(dir, day, statuses, allocated: 0, unknown: 0, notices: [], doctor: -> { report_with(statuses) })
+  def nightly(dir, day, statuses, allocated: 0, unknown: 0, notices: [], doctor: -> { report_with(statuses) }, **options)
     AIOptimizer::Maintenance.new(
       data_dir: dir,
       clock: -> { Time.local(2026, 8, 1, 21, 0, 0) + (day * 86_400) },
       doctor: doctor,
       storage: -> { storage_report(allocated: allocated, protected: allocated, reclaimable: 0, unknown: unknown) },
       warning_bytes: 100,
-      notifier: ->(message) { notices << message }
+      notifier: ->(message) { notices << message }, **options
     ).run
   end
 
@@ -338,6 +338,83 @@ class MaintenanceTest < Minitest::Test
 
       assert_equal "unknown", nightly(dir, 0, {}).fetch("status")
       assert_empty Dir.children(outside)
+    end
+  end
+
+  def test_storage_that_fails_does_not_discard_the_other_results
+    in_tmpdir do |dir|
+      nightly(dir, 0, { "a.old" => "warn" }, allocated: 200)
+      receipt = nightly(dir, 1, { "a.new" => "warn" }, storage: -> { raise AIOptimizer::InternalError, "overlapping" })
+      assert_equal "passed", receipt.fetch("status")
+      assert_equal({ "status" => "unknown" }, receipt.fetch("storage"))
+      assert_equal({ "new" => %w[a.new storage.inventory], "worsened" => [], "resolved" => %w[a.old] }, receipt.fetch("changes"))
+      assert_equal receipt, AIOptimizer::Maintenance.latest_receipt(dir)
+    end
+  end
+
+  def test_disk_preview_runs_once_a_week_and_notifies_once_about_a_large_result
+    in_tmpdir do |dir|
+      runs = 0
+      notices = []
+      disk = -> { runs += 1; { "items" => 3, "reclaimable_bytes" => 6 * 1000**3, "unknown_sizes" => 0 } }
+      nightly(dir, 0, {}, notices: notices)
+      receipts = (1..8).map { |day| nightly(dir, day, {}, notices: notices, disk: disk) }
+      assert_equal 2, runs
+      assert_equal 2, receipts.map { |receipt| receipt.dig("disk", "checked_at") }.uniq.length
+      assert_equal ["New: disk.reclaimable. Run ai-env-optimizer report."], notices
+      assert_equal receipts.last, AIOptimizer::Maintenance.latest_receipt(dir)
+    end
+  end
+
+  def test_a_disk_preview_with_unknown_sizes_does_not_resolve_a_warning
+    in_tmpdir do |dir|
+      nightly(dir, 0, {}, disk: -> { { "items" => 3, "reclaimable_bytes" => 6 * 1000**3, "unknown_sizes" => 0 } })
+      unsure = nightly(dir, 8, {}, disk: -> { { "items" => 3, "reclaimable_bytes" => 0, "unknown_sizes" => 3 } })
+      assert_equal({ "disk.reclaimable" => "warn" }, unsure.fetch("problems"))
+      assert_empty unsure.fetch("changes").fetch("resolved")
+      assert_equal unsure, AIOptimizer::Maintenance.latest_receipt(dir)
+    end
+  end
+
+  def test_turning_the_disk_preview_off_is_not_reported_as_resolved
+    in_tmpdir do |dir|
+      nightly(dir, 0, {}, disk: -> { { "items" => 3, "reclaimable_bytes" => 6 * 1000**3, "unknown_sizes" => 0 } })
+      off = nightly(dir, 1, {})
+      assert_equal({ "new" => [], "worsened" => [], "resolved" => [] }, off.fetch("changes"))
+      assert_empty off.fetch("problems")
+    end
+  end
+
+  def test_a_failed_disk_preview_is_repeated_and_resolves_nothing
+    in_tmpdir do |dir|
+      large = -> { { "items" => 3, "reclaimable_bytes" => 6 * 1000**3, "unknown_sizes" => 0 } }
+      failing = -> { raise AIOptimizer::InternalError, "private" }
+      nightly(dir, 0, {}, disk: large)
+      failed = nightly(dir, 8, {}, disk: failing)
+      assert_equal "unknown", failed.dig("disk", "status")
+      assert_equal({ "new" => %w[disk.preview], "worsened" => [], "resolved" => [] }, failed.fetch("changes"))
+      small = -> { { "items" => 0, "reclaimable_bytes" => 0, "unknown_sizes" => 0 } }
+      assert_equal %w[disk.preview disk.reclaimable], nightly(dir, 9, {}, disk: small).fetch("changes").fetch("resolved")
+    end
+  end
+
+  def test_a_disk_preview_that_waits_for_another_run_changes_nothing
+    in_tmpdir do |dir|
+      busy = -> { raise AIOptimizer::DiskCleanup::Busy, "private" }
+      nightly(dir, 0, {}, disk: -> { { "items" => 3, "reclaimable_bytes" => 6 * 1000**3, "unknown_sizes" => 0 } })
+      later = nightly(dir, 8, {}, disk: busy)
+      assert_equal({ "disk.reclaimable" => "warn" }, later.fetch("problems"))
+      assert_equal({ "new" => [], "worsened" => [], "resolved" => [] }, later.fetch("changes"))
+      in_tmpdir { |other| assert_empty nightly(other, 0, {}, disk: busy).fetch("problems") }
+    end
+  end
+
+  def test_a_run_without_a_scan_does_not_resolve_a_workspace_problem
+    in_tmpdir do |dir|
+      nightly(dir, 0, { "workspaces.inventory" => "warn" })
+      unscanned = nightly(dir, 1, { "a.other" => "pass" })
+      assert_equal({ "workspaces.inventory" => "warn" }, unscanned.fetch("problems"))
+      assert_equal ["workspaces.inventory"], nightly(dir, 2, { "workspaces.inventory" => "info" }).fetch("changes").fetch("resolved")
     end
   end
 end

@@ -36,6 +36,8 @@ module AIOptimizer
         "workspace_root" => default_workspace_root,
         "schedule" => { "enabled" => false, "hour" => 21, "minute" => 0 },
         "storage" => { "warning_bytes" => DEFAULT_STORAGE_WARNING_BYTES },
+        "unattended" => false,
+        "weekly_disk_preview" => false,
         "telemetry" => false
       }
     end
@@ -132,6 +134,10 @@ module AIOptimizer
         raise OwnershipError, "refusing to claim a nonempty unowned data directory"
       end
       File.chmod(0o700, data_dir)
+      root = File.realpath(data_dir)
+      folders = %w[bin logs reports reports/history].map { |name| File.join(root, name) }
+      # Not behind a link, which could lead to a folder of somebody else.
+      TemporaryFile.remove_access_lists(root, *folders.select { |path| File.directory?(path) && File.realpath(path) == path })
       write_manifest unless owned_manifest?
     end
 

@@ -84,6 +84,27 @@ is no copy, recursive-delete, arbitrary-path, force, or scheduled apply path.
 The owner-only receipt contains only counts, source IDs, and the Trash folder
 basename.
 
+## Disk cleanup
+
+`disk_cleanup.rb` separates finding from removing. Mole's `clean --dry-run` runs under
+`sandbox-exec` with a profile that denies network access, Apple Events, new launchd jobs,
+reads of the Trash, and all writes apart from Mole's own two folders and its temporary
+files. Its list is parsed strictly, and a file name with a line break that could pass for
+another path stops the preview. What may move is saved with each item's device and inode, and
+the token is the hash of that saved list. Apply never starts Mole or reads its list: it
+checks each saved item again and renames it into a new mode-0700 folder in the Trash. An item
+is left alone if it is, is inside, or contains a protected catalog source or the target of a
+link in one. Folders are compared by device and inode; the files in an item are not searched
+for hard links, because the other link survives the move.
+
+## Host checks
+
+`host_checks.rb` reads macOS settings and launch agents through the tools Apple ships.
+Environment variables are extracted with `plutil ... raw`, which prints the names of a
+dictionary and never its values. Restart settings are a warning only after
+`setup --unattended`, because on a Mac in daily use they are a choice. Vendor login
+commands are not run: some refresh the stored login, which is not a read-only act.
+
 ## Ownership
 
 For a new installation, configuration and reports live under
@@ -115,4 +136,5 @@ instead of counting as resolved. Every run, including a skipped or incomplete on
 ends by removing this product's own `run-*.json` receipts after 30 days. The newest
 completed one is kept as the baseline, and a file that cannot be removed is left for the next run.
 Storage inventory may add an aggregate warning to the maintenance receipt, but
-maintenance has no dependency on the cleanup planner or executor.
+maintenance has no dependency on the cleanup planner or executor. The weekly disk preview is
+opt-in, and its totals are copied from receipt to receipt until the next one.

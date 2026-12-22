@@ -80,6 +80,33 @@ module AIOptimizer
       )
     end
 
+    # Where links in protected folders lead: the identity of each target and of every folder above it.
+    def protected_links
+      @protected_links ||= begin
+        if sources.any?(&:unavailable?)
+          raise OwnershipError, "the home folder could not be listed, so protected profiles may have been missed"
+        end
+
+        paths = sources.reject(&:unclassified?).map { |other| other.resolve(home: home, data_dir: data_dir) }
+        classified = StorageWalk.identities(paths)
+        sources.reject(&:cleanup_eligible?).flat_map do |other|
+          links = []
+          root = other.resolve(home: home, data_dir: data_dir)
+          # shortcut: links found inside are not followed further; upgrade if data is kept behind two of them.
+          root = File.realpath(root) if StorageWalk.present?(root) && File.exist?(root)
+          StorageWalk.each(root, skip: other.unclassified? ? classified : {}) do |entry, stat|
+            next unless stat.symlink?
+
+            name = File.basename(entry) if other.unclassified? && File.dirname(entry) == root
+            links << [lineage(entry), name]
+          end
+          links
+        rescue SystemCallError
+          raise OwnershipError, "protected location #{other.id} could not be searched for links into a cache"
+        end
+      end
+    end
+
     private
 
     def validated_integer(value, range, label)
@@ -157,32 +184,6 @@ module AIOptimizer
         next if depth.nil? || (depth.zero? && unclassified_name == cache_name)
 
         raise OwnershipError, "cleanup source #{source.id} holds data that a protected folder links to"
-      end
-    end
-
-    def protected_links
-      @protected_links ||= begin
-        if sources.any?(&:unavailable?)
-          raise OwnershipError, "the home folder could not be listed, so protected profiles may have been missed"
-        end
-
-        paths = sources.reject(&:unclassified?).map { |other| other.resolve(home: home, data_dir: data_dir) }
-        classified = StorageWalk.identities(paths)
-        sources.reject(&:cleanup_eligible?).flat_map do |other|
-          links = []
-          root = other.resolve(home: home, data_dir: data_dir)
-          # shortcut: links found inside are not followed further; upgrade if data is kept behind two of them.
-          root = File.realpath(root) if StorageWalk.present?(root) && File.exist?(root)
-          StorageWalk.each(root, skip: other.unclassified? ? classified : {}) do |entry, stat|
-            next unless stat.symlink?
-
-            name = File.basename(entry) if other.unclassified? && File.dirname(entry) == root
-            links << [lineage(entry), name]
-          end
-          links
-        rescue SystemCallError
-          raise OwnershipError, "protected location #{other.id} could not be searched for links into a cache"
-        end
       end
     end
 

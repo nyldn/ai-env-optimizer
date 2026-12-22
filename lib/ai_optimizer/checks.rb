@@ -7,10 +7,11 @@ require "rbconfig"
 module AIOptimizer
   class CheckContext
     attr_reader :home, :data_dir, :workspace_root, :path, :runner, :platform,
-                :architecture, :macos_version, :application_roots
+                :architecture, :macos_version, :application_roots, :environment_names, :unattended
 
     def initialize(home:, data_dir:, workspace_root:, path:, runner:,
-                   platform:, architecture:, macos_version:, application_roots: [])
+                   platform:, architecture:, macos_version:, application_roots: [],
+                   environment_names: [], unattended: false)
       @home = File.expand_path(home)
       @data_dir = File.expand_path(data_dir)
       @workspace_root = File.expand_path(workspace_root)
@@ -20,6 +21,12 @@ module AIOptimizer
       @architecture = architecture.to_s
       @macos_version = macos_version.to_s
       @application_roots = application_roots.map { |root| File.expand_path(root) }.freeze
+      @environment_names = environment_names
+      @unattended = unattended
+    end
+
+    def launch_agents
+      @launch_agents ||= LaunchAgents.new(self).all
     end
 
     def desktop_applications
@@ -95,10 +102,17 @@ module AIOptimizer
     TOOLS = {
       "claude" => "Claude Code",
       "codex" => "Codex",
+      "agy" => "Antigravity",
       "graphify" => "Graphify"
     }.freeze
+    # Earlier versions have a published fault that matters on a Mac left to work alone.
+    MINIMUM_VERSIONS = {
+      "claude" => ["2.1.317", "can sign you out while checking the login"],
+      "codex" => ["0.131.0", "can run a command from a copied Git folder outside the sandbox"],
+      "agy" => ["1.5.27", "can sign you out when several jobs run at once"]
+    }.freeze
     # Only a version number is reported; other output could name private paths.
-    VERSION_NUMBER = /v?(\d{1,6}(?:\.\d{1,9}){1,2}(?:-(?:alpha|beta|rc|dev|nightly)(?:\.\d{1,9})?)?)/.freeze
+    VERSION_NUMBER = /v?(\d{1,6}(?:\.\d{1,9}){1,2}(?:-(?:alpha|beta|rc|dev|nightly)(?:\.\d{1,9})?)?)(?:\+[\w.-]+)?/.freeze
 
     def initialize(context)
       @context = context
@@ -106,7 +120,7 @@ module AIOptimizer
 
     def call
       TOOLS.map { |command, label| inspect_tool(command, label) } +
-        [inspect_claude_mem, inspect_atk]
+        [inspect_claude_mem, inspect_atk, inspect_mole]
     end
 
     def required?
@@ -121,7 +135,7 @@ module AIOptimizer
       if paths.empty?
         desktop = %w[claude codex].include?(command) && @context.desktop_applications.installed?(command)
         return Finding.new(
-          id: "tools.#{id_name}.present", category: "tools", status: desktop ? "info" : "warn",
+          id: "tools.#{id_name}.present", category: "tools", status: desktop || !%w[claude codex].include?(command) ? "info" : "warn",
           message: desktop ? "#{label} desktop is detected; no standalone CLI was found on PATH" : "#{label} CLI is not installed or not on PATH",
           remediation: desktop ? "Install the standalone #{command} CLI only for terminal diagnostics, scripts, or CI; desktop use does not require a PATH CLI." : remediation_for(command), required: false,
           affects: [command]
@@ -133,18 +147,27 @@ module AIOptimizer
       output = checked ? result.stdout.to_s : ""
       # Only "NAME 1.2.3" or "1.2.3 (NAME)" is a version. Any other number could be private.
       version = output[/^#{command}(?:-cli)?(?: version)? #{VERSION_NUMBER}(?:[ \t]+\(.*\))?[ \t]*\r?$/i, 1] ||
-                output[/^#{VERSION_NUMBER} \(#{label}\)[ \t]*\r?$/i, 1] || "version unavailable"
+                output[/^#{VERSION_NUMBER} \(#{label}\)[ \t]*\r?$/i, 1] ||
+                (output.strip[/\A#{VERSION_NUMBER}\z/, 1] if command == "agy") # it prints nothing else
+      minimum, fault = MINIMUM_VERSIONS[command]
+      outdated = version && minimum && Gem::Version.new(version.delete_prefix("v")) < Gem::Version.new(minimum)
       duplicate_note = paths.length > 1 ? "; #{paths.length} PATH matches" : ""
-      status = paths.length > 1 || !checked ? "warn" : "pass"
+      status = paths.length > 1 || !checked || outdated ? "warn" : "pass"
       remediation = if !checked
                       "Run #{command} --version in a terminal and repair the installation if it fails."
+                    elsif outdated
+                      "Update #{command} to #{minimum} or later. An earlier version #{fault}."
                     elsif paths.length > 1
                       "Ensure the preferred #{command} appears first; update or remove stale installations if needed."
                     end
       Finding.new(
         id: "tools.#{id_name}.present", category: "tools", status: status,
-        message: checked ? "#{label} is available" : "#{label} was found, but its version check failed",
-        detail: "#{version}#{duplicate_note}",
+        message: if !checked
+                   "#{label} was found, but its version check failed"
+                 else
+                   outdated ? "#{label} is older than #{minimum}" : "#{label} is available"
+                 end,
+        detail: "#{version || "version unavailable"}#{", so known faults were not looked for" if checked && minimum && !version}#{duplicate_note}",
         remediation: remediation,
         required: false, affects: [command]
       )
@@ -177,12 +200,24 @@ module AIOptimizer
         )
       else
         Finding.new(
-          id: "tools.atk.present", category: "tools", status: "warn",
+          id: "tools.atk.present", category: "tools", status: "info",
           message: "Agentation (ATK) was not detected",
           remediation: "Install Agentation only if you want this optional integration.",
           required: false, affects: ["agentation"]
         )
       end
+    end
+
+    # Not run, because even mole --version writes a log file.
+    def inspect_mole
+      found = !@context.executable_paths("mole").empty?
+      Finding.new(
+        id: "tools.mole.present", category: "tools", status: found ? "pass" : "info",
+        message: found ? "Mole is available" : "Mole was not detected",
+        detail: found ? "It was not run." : nil,
+        remediation: found ? nil : "Run brew install mole to use ai-env-optimizer disk.",
+        required: false, affects: ["mole"]
+      )
     end
 
     def inspect_claude_mem
@@ -205,7 +240,7 @@ module AIOptimizer
         )
       else
         Finding.new(
-          id: "tools.claude_mem.present", category: "tools", status: "warn",
+          id: "tools.claude_mem.present", category: "tools", status: "info",
           message: "Claude-Mem was not detected",
           remediation: "Install Claude-Mem only if you want this optional integration.",
           required: false, affects: ["claude-mem"]
@@ -418,11 +453,12 @@ module AIOptimizer
       if divergent.positive?
         noun = divergent == 1 ? "name has" : "names have"
         findings << Finding.new(
-          id: "skills.divergent_copies", category: "skills", status: "warn",
+          id: "skills.divergent_copies", category: "skills", status: "info",
           message: "Some shared skills differ between tool roots",
-          detail: "#{divergent} shared skill #{noun} different SKILL.md content; names were omitted.",
-          remediation: "Compare skills present in more than one of ~/.claude/skills, ~/.codex/skills, and " \
-            "~/.agents/skills, then keep one version unless the difference is intended.",
+          detail: "#{divergent} shared skill #{noun} different SKILL.md content; names were omitted. " \
+            "Some installers write a different version for each tool on purpose.",
+          remediation: "If a skill should be the same everywhere, compare its copies in ~/.claude/skills, " \
+            "~/.codex/skills, and ~/.agents/skills.",
           required: false, affects: ["claude", "codex"]
         )
       end
@@ -510,8 +546,18 @@ module AIOptimizer
           required: true, affects: ["ai-env-optimizer"]
         )]
       end
-      if StorageWalk.present?(config.path)
-        config.load
+      saved = StorageWalk.present?(config.path)
+      config.load if saved
+      if overlapping_data_folder?
+        return [Finding.new(
+          id: "product.config", category: "product", status: "warn",
+          message: "The data folder is inside a folder that Claude, Codex, or Claude-Mem manages",
+          detail: "Storage may not be measured or cleaned up while it is there, and that tool can change the folder.",
+          remediation: "Set AI_ENV_OPTIMIZER_DATA_DIR to a folder outside ~/.claude, ~/.codex, and ~/.claude-mem, then run ai-env-optimizer setup.",
+          required: true, affects: ["ai-env-optimizer"]
+        )]
+      end
+      if saved
         [Finding.new(
           id: "product.config", category: "product", status: "pass",
           message: "AI Environment Optimizer configuration is valid", required: true,
@@ -539,6 +585,15 @@ module AIOptimizer
     end
 
     private
+
+    def overlapping_data_folder?
+      sources = StorageCatalog.new(home: @context.home, data_dir: @context.data_dir).sources.select(&:unclassified?)
+      sources.any? do |source|
+        "#{@context.data_dir}/".start_with?("#{source.resolve(home: @context.home, data_dir: @context.data_dir)}/")
+      end
+    rescue InternalError
+      true
+    end
 
     # The same conditions under which Config#claim refuses the folder.
     def data_folder_problem(config)
@@ -667,8 +722,7 @@ module AIOptimizer
         timeout: 8, env: git_environment(repo)
       )
       return [] if result.status == 1 # no filter is configured
-      # Output at the redaction limit may be cut short.
-      return nil if !result.success? || result.incomplete || result.stdout.length >= Redactor::MAX_DETAIL_CHARACTERS
+      return nil if !result.success? || result.incomplete
 
       names = result.stdout.each_line.map { |line| line.chomp[/\Afilter\.([\w.-]+)\.(?:clean|process)\z/, 1] }
       names.include?(nil) ? nil : names.uniq

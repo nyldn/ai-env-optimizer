@@ -67,8 +67,8 @@ module AIOptimizer
       CommandResult.new(
         File.basename(argv.first.to_s),
         status,
-        Redactor.scrub(stdout_text, home: @home),
-        Redactor.scrub(stderr_text, home: @home),
+        Redactor.scrub(stdout_text, home: @home, limit: MAX_CAPTURE_BYTES),
+        Redactor.scrub(stderr_text, home: @home, limit: MAX_CAPTURE_BYTES),
         timed_out,
         (monotonic_time - started).round(3),
         incomplete

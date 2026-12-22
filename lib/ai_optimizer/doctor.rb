@@ -37,7 +37,8 @@ module AIOptimizer
   end
 
   class Doctor
-    CHECKS = [SystemCheck, ToolsCheck, DesktopCheck, MCPCheck, SkillsCheck, ProductCheck].freeze
+    CHECKS = [SystemCheck, ToolsCheck, DesktopCheck, MCPCheck, SkillsCheck, ProductCheck,
+              RestartCheck, BillingCheck, BackgroundJobsCheck, CredentialFilesCheck].freeze
 
     def initialize(context)
       @context = context
