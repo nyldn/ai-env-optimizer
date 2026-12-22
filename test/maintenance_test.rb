@@ -366,6 +366,15 @@ class MaintenanceTest < Minitest::Test
     end
   end
 
+  def test_turning_the_disk_preview_off_is_not_reported_as_resolved
+    in_tmpdir do |dir|
+      nightly(dir, 0, {}, disk: -> { { "items" => 3, "reclaimable_bytes" => 6 * 1000**3 } })
+      off = nightly(dir, 1, {})
+      assert_equal({ "new" => [], "worsened" => [], "resolved" => [] }, off.fetch("changes"))
+      assert_empty off.fetch("problems")
+    end
+  end
+
   def test_a_failed_disk_preview_is_repeated_and_resolves_nothing
     in_tmpdir do |dir|
       large = -> { { "items" => 3, "reclaimable_bytes" => 6 * 1000**3 } }

@@ -87,12 +87,14 @@ basename.
 ## Disk cleanup
 
 `disk_cleanup.rb` separates finding from removing. Mole's `clean --dry-run` runs under
-`sandbox-exec` with a profile that denies network access, reads of the Trash, and writes to
-the home folder and shared folders, apart from Mole's own two folders. Its list is parsed
-strictly, so that a file name with a line break cannot pass for another path. The token is
-the hash of that list. Apply never starts Mole: it renames each listed item into a new
-mode-0700 folder in the Trash. An item is left alone if it, a folder above it, or anything
-inside it is a protected catalog source, compared by device and inode.
+`sandbox-exec` with a profile that denies network access, Apple Events, new launchd jobs,
+reads of the Trash, and all writes apart from Mole's own two folders and its temporary
+files. Its list is parsed strictly, and a file name with a line break that could pass for
+another path stops the preview. What may move is saved with each item's device and inode, and
+the token is the hash of that saved list. Apply never starts Mole or reads its list: it
+checks each saved item again and renames it into a new mode-0700 folder in the Trash. An item
+is left alone if it, a folder above it, or anything inside it is a protected catalog source
+or the target of a link in one, compared by device and inode.
 
 ## Host checks
 

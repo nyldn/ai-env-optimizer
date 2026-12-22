@@ -53,7 +53,9 @@ finding.
 cleanup preview do not write either. `disk` runs Mole's preview in a sandbox without network
 access. Mole writes the list of items, which contains private paths, to
 `~/.config/mole/clean-list.txt`, and a log to `~/Library/Logs/mole`. AI Environment
-Optimizer prints and stores only totals from that list, never its paths.
+Optimizer saves the items that can move, with their paths, as the owner-only
+`disk-preview.json` in its data folder, and deletes that file after an apply. It prints only
+totals per section, never a path, and keeps only totals in receipts.
 `setup`, `schedule`, and `unschedule` write or remove only AI Environment
 Optimizer-owned files and the documented launchd label.
 Scheduled maintenance replaces one local latest-run receipt after the execution-time
@@ -75,8 +77,13 @@ Storage cleanup apply and `disk --apply` are the only mutations of third-party s
 Neither runs from the evening job, and neither accepts a path.
 
 `disk --apply` moves the items of a list that is at most an hour old and still has the
-approved token. Folders move as a whole, including files added to them since the preview.
-A list that is not fully understood is refused. Mole skips apps that were running during
+approved token. An item must still be the same file or folder, compared by device and inode
+just before its move; the race described below remains. Folders move as a whole, including
+files added to them since the preview.
+A list that is not fully understood is refused. The sandbox stops Mole from writing outside
+its own folders, using the network, sending Apple Events, and starting `launchctl`, `open`,
+`osascript`, or `sudo`. It does not limit what Mole can read, apart from the Trash, or every
+way to reach another macOS service. Mole skips apps that were running during
 the preview, but an app started later is not noticed.
 
 Storage cleanup apply

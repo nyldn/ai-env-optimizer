@@ -117,6 +117,6 @@ explicitly approved the same `--older-than` and `--min-size` filters. Scheduled
 maintenance never supplies that approval and never runs cleanup.
 
 For the rest of the Mac, `disk --json` previews what Mole finds and returns totals and a
-token. Tell the user to read `~/.config/mole/clean-list.txt`, which can include files in
+token. Tell the user to read `disk-preview.json` in the data folder (`list` says where), which can include files in
 their projects, and run `disk --apply` only after they approve that list. Never run
 `mo clean`, which deletes for good and empties the Trash.

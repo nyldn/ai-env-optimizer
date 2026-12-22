@@ -486,14 +486,15 @@ class ChecksTest < Minitest::Test
   end
 
   def test_version_output_other_than_a_number_is_not_reported
+    unavailable = "version unavailable, so known faults were not looked for"
     in_tmpdir do |dir|
       executable = File.join(dir, "codex")
       File.write(executable, "fixture")
       File.chmod(0o755, executable)
-      { "codex-cli 1.2.3 (/private/customer)" => "1.2.3", "loaded /private/customer" => "version unavailable",
-        "Node 22.1.0" => "version unavailable", "account 1234.5678.90" => "version unavailable",
-        "codex account 1234.5678.90\ncodex-cli 1.2.3" => "1.2.3", "codex wrapper using Node 22.1.0, codex-cli 1.2.3" => "version unavailable",
-        "codex 1.2.3-nightly" => "1.2.3-nightly", "codex 1.2.3\n" => "1.2.3" }.each do |output, detail|
+      { "codex-cli 1.2.3 (/private/customer)" => "1.2.3", "loaded /private/customer" => unavailable,
+        "Node 22.1.0" => unavailable, "account 1234.5678.90" => unavailable,
+        "codex account 1234.5678.90\ncodex-cli 1.2.3" => "1.2.3", "codex wrapper using Node 22.1.0, codex-cli 1.2.3" => unavailable,
+        "codex 1.2.3-nightly" => "1.2.3-nightly", "codex 1.2.3\n" => "1.2.3", "codex-cli 1.2.3+private.1" => "1.2.3" }.each do |output, detail|
         runner = TestSupport::FakeCommandRunner.new("#{executable} --version" => { stdout: output, stderr: "", status: 0 })
         assert_equal detail, finding_for(dir, "tools.codex.present", path: dir, runner: runner).detail
       end

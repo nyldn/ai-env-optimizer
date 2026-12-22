@@ -19,8 +19,8 @@ ai-env-optimizer doctor
 ```
 
 `setup` saves local defaults. Running it again changes only what you pass:
-the workspace root with `--workspace-root`, or the schedule with `--schedule`. It
-does not change Claude Code, Codex, MCP, skills, or repositories, and it changes
+the workspace root with `--workspace-root`, the schedule with `--schedule`, or the two
+choices for [a Mac that runs alone](#a-mac-that-runs-without-anybody-at-it). It does not change Claude Code, Codex, MCP, skills, or repositories, and it changes
 launchd only if you add `--schedule`.
 
 ## What you get
@@ -188,18 +188,21 @@ ai-env-optimizer disk
 ai-env-optimizer disk --apply TOKEN
 ```
 
-The first command takes about a minute. It runs Mole's preview in a macOS sandbox without
-network access, where it can write only to Mole's own settings and log folders and to
-temporary folders. It then prints totals, a token, and where to read the full list. Read
-that list: Mole decides what is on it, and it can include caches and build files inside
-your projects.
+The first command takes about a minute, and a few minutes in the evening run. It runs Mole's
+preview in a macOS sandbox without network access, where it can write only to Mole's own
+settings and log folders and to its temporary files. It then saves the exact items that can
+move as `disk-preview.json` in the data folder and prints totals and a token. Read that
+list: Mole decides what is on it, and it can include caches and build files inside your
+projects.
 
-The second command moves exactly the items on that list to one dated folder in
-`~/.Trash`, where each keeps its place relative to your home folder. The token expires after
-an hour, or when another preview replaces the list. Links, items outside your home folder or on another
-volume, and everything under `~/.claude`, `~/.codex`, `~/.claude-mem`, and additional
-profiles are left in place. Mole's own cleanup command, which deletes for good and empties
-the Trash, is never run. The space is free once you empty the Trash.
+The second command moves the items on that list to one dated folder in `~/.Trash`, where
+each keeps its place relative to your home folder. An item that was replaced since the
+preview stays. The token expires after an hour, or when another preview replaces the list.
+Links, anything reached through a link, items outside your home folder or on another volume,
+folders that hold data linked from a protected folder, and everything under `~/.claude`,
+`~/.codex`, `~/.claude-mem`, and additional profiles are never listed. Mole's own cleanup
+command, which deletes for good and empties the Trash, is never run. The space is free once
+you empty the Trash.
 
 Quit apps you want to be sure about first: an app that is running can miss a cache that
 is moved away.
@@ -307,9 +310,10 @@ ai-env-optimizer unschedule
 ## Privacy and mutation boundary
 
 `doctor`, `scan`, `agent-context`, `storage`, and storage cleanup preview are read-only.
-`disk` changes nothing either, except that Mole writes its list and its own log.
-The first three run `--version` for the AI tools on PATH, and `scan` and `agent-context`
-also run `git status`. Reports contain status identifiers, counts, tool versions, and
+`disk` moves nothing, but it saves its list, and Mole writes its own list and log.
+The first three run `--version` for the AI tools on PATH and read power, update, login, and
+launch agent settings with Apple's own tools. `scan` and `agent-context` also run
+`git status`. Reports contain status identifiers, counts, tool versions, and
 remediation. They do not contain environment values, command arguments, MCP endpoints,
 tokens, workspace names, original storage paths, filenames, or file contents.
 
@@ -322,6 +326,7 @@ The only mutating commands are:
 - `storage cleanup --apply TOKEN`, which moves only verified allowlisted cache
   candidates to a private folder in the current user's Trash and writes an
   aggregate owner-only receipt;
+- `disk`, which saves the list of its preview for you to read;
 - `disk --apply TOKEN`, which moves only the items of the previewed list to a private
   folder in the current user's Trash.
 
@@ -389,7 +394,8 @@ To return a direct install to an earlier version, run that release's verified
 installer, for example `bash install.sh --version 0.5.0`. Configuration and
 reports are kept. An earlier version cannot read receipts with newer content: `report` fails until the next
 evening run replaces the latest one, in 0.4.0 always and in 0.5.0 only with the weekly disk
-preview on. The 0.4.0 uninstaller leaves `reports/history` in place. The Homebrew tap publishes only the current version, so to go
+preview on. Uninstallers before 0.6.0 leave `disk-preview.json` and receipts they cannot
+read in place, and the 0.4.0 one leaves all of `reports/history`. The Homebrew tap publishes only the current version, so to go
 back, uninstall the formula and use the direct installer.
 
 ## Development

@@ -24,8 +24,9 @@ when missing. Warnings exit 0; use `--strict` when they should fail CI.
 ## A disk preview fails or expires
 
 Run `mo clean --dry-run` in Terminal to see Mole's own message. Mole 1.77.0 or later is
-needed. A token works for one hour and only while the list is unchanged, so a newer preview,
-including one that you start with `mo`, replaces it.
+needed. A token works for one hour and only for the latest `disk` preview. If the message is that
+the preview could not be read, a file name in one of the listed folders can contain a line
+break, or Mole's list has a new format.
 
 An evening preview that could not complete is reported as `disk.preview` and tried again
 the next evening. macOS can ask once whether the job may read data of other apps; until you

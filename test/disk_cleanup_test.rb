@@ -9,24 +9,25 @@ class DiskCleanupTest < Minitest::Test
   class FakeMole
     attr_reader :calls
 
-    def initialize(home, list, version: "1.77.0", status: 0)
+    def initialize(home, list, version: "1.77.0", status: 0, version_status: 0)
       @home = home
       @list = list
       @version = version
       @status = status
+      @version_status = version_status
       @calls = []
     end
 
     def run(argv, timeout: 10, env: {})
       @calls << argv
-      return result(0, "\nMole version #{@version}\nmacOS: 15.6\n") if argv.last == "--version"
+      return result(@version_status, "\nMole version #{@version}\nmacOS: 15.6\n") if argv.last == "--version"
 
       write(@list) if @list
       result(@status, "")
     end
 
     def write(text)
-      path = File.join(@home, *AIOptimizer::DiskCleanup::LIST)
+      path = File.join(@home, *AIOptimizer::DiskCleanup::MOLE_LIST)
       FileUtils.mkdir_p(File.dirname(path))
       File.write(path, text)
     end
@@ -71,7 +72,7 @@ class DiskCleanupTest < Minitest::Test
       assert File.exist?(cache)
 
       result = disk.apply(preview.fetch("token"))
-      assert_equal [1, 2], result.values_at("moved_items", "skipped_items")
+      assert_equal [1, 0], result.values_at("moved_items", "skipped_items")
       assert_equal "content", File.read(File.join(home, ".Trash", result.fetch("trash_folder"), "Library", "Caches", "example", "file"))
       refute File.exist?(cache)
       assert File.exist?(other)
@@ -88,7 +89,7 @@ class DiskCleanupTest < Minitest::Test
       outside = folder(home, "elsewhere")
       File.symlink(outside, File.join(home, "Library", "Caches", "link"))
       paths = [home, File.dirname(sessions), sessions, File.join(sessions, "file"), profile, real, File.join(home, ".Trash"),
-               folder(home, "data"), File.join(home, "Library", "Caches", "link"), "#{home}/Library/../.claude/projects",
+               File.join(home, "data"), File.join(home, "Library", "Caches", "link"), "#{home}/Library/../.claude/projects",
                File.join(home, ".CLAUDE", "projects"), File.join(home, "missing"),
                "#{home}/../#{File.basename(home)}/elsewhere", File.dirname(folder(home, "Library", "Application Support", "Claude"))]
       disk = cleanup(home, FakeMole.new(home, list(paths)))
@@ -117,9 +118,83 @@ class DiskCleanupTest < Minitest::Test
       token = cleanup(home, mole).preview.fetch("token")
       late = cleanup(home, mole, clock: -> { Time.now + 3700 })
       assert_includes assert_raises(AIOptimizer::InternalError) { late.apply(token) }.message, "expired"
-      mole.write(list([cache, folder(home, "Documents")]))
+      cleanup(home, FakeMole.new(home, list([cache, folder(home, "Documents")]))).preview
       assert_includes assert_raises(AIOptimizer::InternalError) { cleanup(home, mole).apply(token) }.message, "expired"
       assert File.exist?(cache)
+    end
+  end
+
+  def test_only_what_the_preview_showed_can_move
+    with_home do |home|
+      kept, gone, replaced = %w[kept gone replaced].map { |name| folder(home, "Library", "Caches", name) }
+      late = File.join(home, "Library", "Caches", "late")
+      disk = cleanup(home, FakeMole.new(home, list([kept, gone, replaced, late, kept])))
+      preview = disk.preview
+      assert_equal [3, 4_500_000], preview.values_at("items", "reclaimable_bytes")
+      approved = File.join(home, "data", AIOptimizer::DiskCleanup::APPROVAL_LIST)
+      assert_equal 0o600, File.stat(approved).mode & 0o777
+      assert_equal [gone, kept, replaced], JSON.parse(File.read(approved)).map { |row| row.fetch("path") }.sort
+
+      folder(home, "Library", "Caches", "late")
+      File.rename(gone, File.join(home, "elsewhere"))
+      File.rename(replaced, File.join(home, "original"))
+      folder(home, "Library", "Caches", "replaced")
+      assert_equal [1, 2], disk.apply(preview.fetch("token")).values_at("moved_items", "skipped_items")
+      assert_equal %w[late replaced], Dir.children(File.join(home, "Library", "Caches")).sort
+      refute File.exist?(approved)
+    end
+  end
+
+  def test_an_item_that_changes_during_the_move_is_left_alone
+    with_home do |home|
+      first, second = %w[a bb].map { |name| folder(home, "Library", "Caches", name) }
+      disk = cleanup(home, FakeMole.new(home, list([first, second])))
+      token = disk.preview.fetch("token")
+      rename = File.method(:rename)
+      swap = lambda do |from, to|
+        rename.call(from, to)
+        next unless from == first
+
+        rename.call(second, "#{second}-old")
+        folder(home, "Library", "Caches", "bb")
+      end
+      result = File.stub(:rename, swap) { disk.apply(token) }
+      assert_equal [1, 1], result.values_at("moved_items", "skipped_items")
+      assert File.exist?(second)
+    end
+  end
+
+  def test_links_inside_home_and_data_linked_from_protected_folders_are_left_alone
+    with_home do |home|
+      folder(home, "real", "cache")
+      File.symlink(File.join(home, "real"), File.join(home, "Library", "Caches", "alias"))
+      holder = File.dirname(folder(home, "Library", "Caches", "holder", "worktree"))
+      FileUtils.mkdir_p(File.join(home, ".codex", "worktrees", "deep"))
+      File.symlink(File.join(holder, "worktree"), File.join(home, ".codex", "worktrees", "deep", "linked"))
+      paths = [File.join(home, "Library", "Caches", "alias", "cache"), holder, File.join(holder, "worktree")]
+      assert_equal 0, cleanup(home, FakeMole.new(home, list(paths))).preview.fetch("items")
+    end
+  end
+
+  def test_unknown_sizes_and_section_names_are_not_passed_off
+    with_home do |home|
+      one, two = %w[one two].map { |name| folder(home, "Library", "Caches", name) }
+      preview = cleanup(home, FakeMole.new(home, "=== private-customer ===\n#{one}  # size unknown\n=== Browsers ===\n#{two}  # 2KB\n")).preview
+      assert_equal [2, 2000, 1], preview.values_at("items", "reclaimable_bytes", "unknown_sizes")
+      assert_equal %w[Browsers Other], preview.fetch("sections").map { |section| section.fetch("name") }.sort
+      refute_includes preview.to_s, "private-customer"
+    end
+  end
+
+  def test_nothing_is_left_in_the_trash_when_no_item_can_move
+    with_home do |home|
+      cache = folder(home, "Library", "Caches", "example")
+      disk = cleanup(home, FakeMole.new(home, list([cache])))
+      token = disk.preview.fetch("token")
+      error = File.stub(:rename, ->(_from, _to) { raise Errno::EPERM }) { assert_raises(AIOptimizer::InternalError) { disk.apply(token) } }
+      assert_includes error.message, "nothing changed"
+      assert_empty Dir.children(File.join(home, ".Trash"))
+      assert_equal 1, disk.apply(token).fetch("moved_items")
     end
   end
 
@@ -129,15 +204,19 @@ class DiskCleanupTest < Minitest::Test
       ["#{home}/Library/Caches/bad\n#{home}/Documents  # 1KB\n", "#{cache}  # huge\n", "surprise\n", "#{cache}\xFF  # 1KB\n"].each do |line|
         assert_raises(AIOptimizer::InternalError) { cleanup(home, FakeMole.new(home, HEADER + line)).preview }
       end
+      # Both lines of this one name look like items.
+      documents = folder(home, "Documents")
+      hidden = "#{cache}  # 1KB\n#{documents}"
+      FileUtils.mkdir_p(hidden)
+      assert_raises(AIOptimizer::InternalError) { cleanup(home, FakeMole.new(home, "#{HEADER}#{hidden}  # 1KB\n")).preview }
     end
   end
 
   def test_a_missing_old_or_failing_mole_is_explained
     with_home do |home|
       stale = FakeMole.new(home, nil).tap { |mole| mole.write(list([])) }
-      File.utime(Time.now - 60, Time.now - 60, File.join(home, *AIOptimizer::DiskCleanup::LIST))
       { "did not write" => stale, "1.77.0 or later" => FakeMole.new(home, "", version: "1.52.0"),
-        "preview failed" => FakeMole.new(home, "", status: 1) }.each do |text, mole|
+        "or later is needed" => FakeMole.new(home, "", version_status: 1), "preview failed" => FakeMole.new(home, "", status: 1) }.each do |text, mole|
         assert_includes assert_raises(AIOptimizer::InternalError) { cleanup(home, mole).preview }.message, text
       end
       missing = AIOptimizer::DiskCleanup.new(home: home, data_dir: home, runner: nil, executable: nil)
@@ -151,7 +230,7 @@ class DiskCleanupTest < Minitest::Test
       disk = cleanup(home, mole)
       disk.apply(disk.preview.fetch("token"))
       assert_equal [%w[--version], %w[clean --dry-run]], mole.calls.map { |argv| argv.drop(argv.index("/opt/mole") + 1) }
-      assert_equal "/usr/bin/sandbox-exec", mole.calls.last.first
+      assert_equal ["/usr/bin/sandbox-exec"], mole.calls.map(&:first).uniq
     end
   end
 
@@ -163,9 +242,18 @@ class DiskCleanupTest < Minitest::Test
       tool = File.join(home, "mole")
       File.write(tool, <<~SCRIPT)
         #!/bin/sh
-        [ "$1" = --version ] && { echo "Mole version 1.77.0"; exit; }
         rm -rf "$HOME/Library/Caches/example" "$HOME/.Trash/kept"
+        [ "$1" = --version ] && { echo "Mole version 1.77.0"; exit; }
+        for place in "$HOME/escape" "$(dirname "$HOME")/escape-$$" "/private/var/tmp/escape-$$"; do
+          touch "$place" && echo "=== $place" && rm "$place"
+        done > "$TMPDIR/escaped"
+        /bin/launchctl list >> "$TMPDIR/escaped"
+        /usr/bin/osascript -e 'return 1' >> "$TMPDIR/escaped"
+        mktemp > /dev/null || echo "mktemp failed" >> "$TMPDIR/escaped"
         mkdir -p "$HOME/.config/mole"
+        cat << END > "$HOME/.config/mole/escaped"
+        $(cat "$TMPDIR/escaped")
+        END
         { echo "=== Test ==="; echo "$HOME/Library/Caches/example  # 2KB"; ls "$HOME/.Trash" | sed "s|.*|$HOME/.Trash/&  # 1KB|"; } > "$HOME/.config/mole/clean-list.txt"
       SCRIPT
       File.chmod(0o755, tool)
@@ -173,7 +261,8 @@ class DiskCleanupTest < Minitest::Test
       assert_equal 1, disk.preview.fetch("items")
       assert File.exist?(File.join(cache, "file"))
       assert File.exist?(File.join(home, ".Trash", "kept"))
-      refute_includes File.read(File.join(home, *AIOptimizer::DiskCleanup::LIST)), ".Trash"
+      assert_equal "", File.read(File.join(home, ".config", "mole", "escaped")).strip
+      refute_includes File.read(File.join(home, *AIOptimizer::DiskCleanup::MOLE_LIST)), ".Trash"
     end
   end
 end

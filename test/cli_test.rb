@@ -587,6 +587,54 @@ class CLITest < Minitest::Test
     end
   end
 
+  def test_evening_run_with_damaged_configuration_does_not_scan_the_folder_launchd_starts_in
+    in_tmpdir do |home|
+      config = AIOptimizer::Config.new(data_dir: File.join(home, "data"))
+      config.save(config.defaults)
+      File.write(config.path, "{")
+      AIOptimizer::Scheduler.stub(:inside_window?, true) do
+        AIOptimizer::Scanner.stub(:new, ->(_context) { flunk "the workspace was scanned" }) do
+          evening_cli(home, []).run(["run-maintenance"])
+        end
+      end
+      assert_equal "failed", AIOptimizer::Maintenance.latest_receipt(File.join(home, "data")).fetch("status")
+    end
+  end
+
+  def test_weekly_disk_preview_in_the_evening_never_moves_anything
+    in_tmpdir do |dir|
+      home = File.realpath(dir)
+      cache = File.join(home, "Library", "Caches", "example")
+      tool = File.join(home, ".local", "bin", "mole")
+      FileUtils.mkdir_p([cache, File.join(home, ".Trash"), File.dirname(tool)])
+      File.write(tool, <<~SCRIPT)
+        #!/bin/sh
+        [ "$1" = --version ] && { echo "Mole version 1.77.0"; exit; }
+        mkdir -p "$HOME/.config/mole" && printf '=== Browsers ===\\n%s  # 6GB\\n' "$HOME/Library/Caches/example" > "$HOME/.config/mole/clean-list.txt"
+      SCRIPT
+      File.chmod(0o755, tool)
+      config = AIOptimizer::Config.new(data_dir: File.join(home, "data"), default_workspace_root: home)
+      config.save(config.defaults.merge("weekly_disk_preview" => true))
+      AIOptimizer::Scheduler.stub(:inside_window?, true) { evening_cli(home, []).run(["run-maintenance"]) }
+      receipt = AIOptimizer::Maintenance.latest_receipt(File.join(home, "data"))
+      assert_equal ["complete", 6 * 1000**3], receipt.fetch("disk").values_at("status", "reclaimable_bytes")
+      assert_equal "warn", receipt.fetch("problems").fetch("disk.reclaimable")
+      assert File.directory?(cache)
+      assert_empty Dir.children(File.join(home, ".Trash"))
+    end
+  end
+
+  def test_report_does_not_count_locations_when_storage_could_not_be_measured
+    in_tmpdir do |home|
+      data = File.join(home, "data")
+      AIOptimizer::Scheduler.stub(:inside_window?, true) do
+        AIOptimizer::Maintenance.new(data_dir: data, doctor: -> { AIOptimizer::Report.new([]) }, storage: -> { raise "private" }).run
+      end
+      out, = run_cli("report", env: { "HOME" => home, "AI_ENV_OPTIMIZER_DATA_DIR" => data })
+      assert_includes out, "Storage: unknown, it could not be measured"
+    end
+  end
+
   def test_setup_saves_and_keeps_the_choices_for_an_unattended_mac
     in_tmpdir do |home|
       env = { "HOME" => home, "AI_ENV_OPTIMIZER_DATA_DIR" => File.join(home, "data") }
@@ -617,7 +665,8 @@ class CLITest < Minitest::Test
       env = { "HOME" => home, "PATH" => "#{home}/bin:/usr/bin:/bin", "AI_ENV_OPTIMIZER_DATA_DIR" => File.join(home, "data") }
       out, error, status = run_cli("disk", env: env)
       assert status.success?, error
-      assert_includes out, "about 1.5 GB in 1 item."
+      assert_includes out, "about 1.5 GB in 1 item. Nothing was moved."
+      assert_includes out, "disk-preview.json in your data folder"
       refute_includes out, home
       assert File.directory?(cache)
 

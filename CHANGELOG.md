@@ -6,8 +6,8 @@ versioning.
 ## 0.6.0 - 2026-12-22
 
 - Add `disk`, a preview of what can be cleaned up on the whole Mac. Mole finds the items
-  inside a sandbox that cannot delete anything, and `disk --apply TOKEN` moves exactly the
-  previewed items to the Trash. Mole's own cleanup, which deletes for good and empties the
+  inside a sandbox that denies changes to your files, and `disk --apply TOKEN` moves only
+  the items that the preview saved to the Trash. Mole's own cleanup, which deletes for good and empties the
   Trash, is never run. `setup --weekly-disk-preview` adds the preview to the evening run.
 - Add `host.restart`: sleep, power failure, automatic macOS updates, FileVault, and
   automatic login. After `setup --unattended`, settings that would keep an unattended
@@ -15,7 +15,8 @@ versioning.
 - Add `billing.api_keys`: API keys that replace a Claude, ChatGPT, or Antigravity
   subscription login in this environment, in launch agents, or in provider settings.
 - Add `host.background_jobs`: launch agents that ended with an error and stayed down.
-- Add `host.credential_files`: login files that other accounts can read.
+- Add `host.credential_files`: login files that other accounts can open, through their mode or
+  an access list.
 - Warn about Claude Code before 2.1.317, Codex before 0.131.0, and Antigravity before
   1.5.27, which have published faults. Detect Antigravity and Mole.
 - Report missing optional tools, and shared skills that differ, as information instead of

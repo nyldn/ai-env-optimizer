@@ -154,6 +154,7 @@ env AI_ENV_OPTIMIZER_DATA_DIR="$SAFE_DATA" "$TEST_ROOT/safe-bin/ai-env-optimizer
 mkdir -p "$SAFE_DATA/sessions" "$SAFE_DATA/reports"
 printf 'keep\n' > "$SAFE_DATA/sessions/mine"
 printf '{}\n' > "$SAFE_DATA/reports/latest-run.json"
+printf '[]\n' > "$SAFE_DATA/disk-preview.json"
 RECEIPT='{"schema_version":1,"product":"ai-env-optimizer","generated_at":"2026-08-01T01:00:00Z","status":"passed","exit_code":0,"summary":{},"problems":{},"changes":null}'
 mkdir -p "$SAFE_DATA/reports/history"
 printf '%s\n' "$RECEIPT" > "$SAFE_DATA/reports/history/run-20260801T010000Z.json"
@@ -164,7 +165,7 @@ printf 'x\n' > "$TEST_ROOT/orphan-agents/io.github.nyldn.ai-optimizer.daily.plis
 [ -d "$SAFE_ROOT" ] || fail "uninstall removed the installation without its command"
 chmod +x "$SAFE_ROOT/bin/ai-env-optimizer"
 uninstall_from "$SAFE_ROOT" "$TEST_ROOT/safe-bin" "$SAFE_DATA" "$TEST_ROOT/no-agents" || fail "uninstall failed"
-[ "$(cat "$SAFE_DATA/sessions/mine")" = keep ] && [ ! -e "$SAFE_DATA/config.json" ] && [ ! -e "$SAFE_DATA/reports" ] || fail "uninstall kept its own state or removed other files"
+[ "$(cat "$SAFE_DATA/sessions/mine")" = keep ] && [ ! -e "$SAFE_DATA/config.json" ] && [ ! -e "$SAFE_DATA/disk-preview.json" ] && [ ! -e "$SAFE_DATA/reports" ] || fail "uninstall kept its own state or removed other files"
 
 # A terminated upgrade puts the previous version back and leaves nothing extra.
 TERM_ROOT="$TEST_ROOT/term-root"

@@ -20,8 +20,8 @@ module AIOptimizer
 
     attr_reader :data_dir
 
-    # Returns the last receipt, or nil if there is none. Only a receipt this product
-    # could have written is returned, so the report can never repeat other content.
+    # Returns the last receipt, or nil if there is none. Only the shape this product writes is
+    # accepted, which keeps other content out of the report but does not prove who wrote it.
     def self.latest_receipt(data_dir)
       read_receipt(data_dir, "reports", "latest-run.json")
     end
@@ -195,6 +195,7 @@ module AIOptimizer
       return receipt.merge("problems" => problems, "changes" => nil) unless last
 
       previous = last.fetch("problems")
+      previous = previous.reject { |id, _status| id.start_with?("disk.") } unless @disk # turned off is not resolved
       checked = report.findings.map(&:id)
       hidden = report.findings.flat_map(&:unchecked)
       hidden << "storage.size" if problems.key?("storage.unknown_sources")
@@ -274,7 +275,7 @@ module AIOptimizer
       { "status" => "unknown" } # the findings of the other checks are still worth keeping
     end
 
-    # The preview takes about a minute, so a complete one is kept for a week.
+    # The preview takes minutes at launchd's low priority, so a complete one is kept for a week.
     def disk_summary(previous, time)
       if previous && previous["status"] == "complete"
         age = time - Time.iso8601(previous.fetch("checked_at"))

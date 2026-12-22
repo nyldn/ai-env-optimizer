@@ -112,7 +112,7 @@ module AIOptimizer
       "agy" => ["1.5.27", "can sign you out when several jobs run at once"]
     }.freeze
     # Only a version number is reported; other output could name private paths.
-    VERSION_NUMBER = /v?(\d{1,6}(?:\.\d{1,9}){1,2}(?:-(?:alpha|beta|rc|dev|nightly)(?:\.\d{1,9})?)?)/.freeze
+    VERSION_NUMBER = /v?(\d{1,6}(?:\.\d{1,9}){1,2}(?:-(?:alpha|beta|rc|dev|nightly)(?:\.\d{1,9})?)?)(?:\+[\w.-]+)?/.freeze
 
     def initialize(context)
       @context = context
@@ -167,7 +167,7 @@ module AIOptimizer
                  else
                    outdated ? "#{label} is older than #{minimum}" : "#{label} is available"
                  end,
-        detail: "#{version || "version unavailable"}#{duplicate_note}",
+        detail: "#{version || "version unavailable"}#{", so known faults were not looked for" if checked && minimum && !version}#{duplicate_note}",
         remediation: remediation,
         required: false, affects: [command]
       )
@@ -550,7 +550,7 @@ module AIOptimizer
         return [Finding.new(
           id: "product.config", category: "product", status: "warn",
           message: "The data folder is inside a folder that Claude, Codex, or Claude-Mem manages",
-          detail: "Storage cannot be measured or cleaned up while it is there.",
+          detail: "Storage may not be measured or cleaned up while it is there, and that tool can change the folder.",
           remediation: "Set AI_ENV_OPTIMIZER_DATA_DIR to a folder outside ~/.claude, ~/.codex, and ~/.claude-mem, then run ai-env-optimizer setup.",
           required: true, affects: ["ai-env-optimizer"]
         )]
@@ -586,8 +586,10 @@ module AIOptimizer
     private
 
     def overlapping_data_folder?
-      StorageCatalog.new(home: @context.home, data_dir: @context.data_dir)
-      false
+      sources = StorageCatalog.new(home: @context.home, data_dir: @context.data_dir).sources.select(&:unclassified?)
+      sources.any? do |source|
+        "#{@context.data_dir}/".start_with?("#{source.resolve(home: @context.home, data_dir: @context.data_dir)}/")
+      end
     rescue InternalError
       true
     end

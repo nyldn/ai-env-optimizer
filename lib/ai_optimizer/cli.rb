@@ -27,6 +27,7 @@ module AIOptimizer
         ai-env-optimizer help
 
       doctor, scan, agent-context, storage, and cleanup --dry-run are read-only.
+      disk runs Mole's preview and saves the list; only disk --apply moves anything, to the Trash.
       Exit codes: 0 no required check failed, 1 findings need attention, 2 usage error, 3 could not complete.
       Scheduling is opt-in and owns only:
         #{Scheduler::LABEL}
@@ -263,20 +264,23 @@ module AIOptimizer
 
       cleanup = build_disk_cleanup(@env["PATH"].to_s)
       result = token ? cleanup.apply(token) : cleanup.preview
-      return @stdout.puts(JSON.generate(result)) || 0 if options[:json]
-
+      if options[:json]
+        @stdout.puts(JSON.generate(token ? result : result.merge("list" => disk_list)))
+        return 0
+      end
       if token
         @stdout.puts("Moved #{items(result.fetch("moved_items"))}, about #{gigabytes(result.fetch("moved_bytes"))}, to Trash/#{result.fetch("trash_folder")}.")
         @stdout.puts("Left in place: #{result.fetch("skipped_items")}. The space is free once you empty the Trash.")
         return 0
       end
-      @stdout.puts("Disk preview: about #{gigabytes(result.fetch("reclaimable_bytes"))} in #{items(result.fetch("items"))}. Nothing was changed.")
+      @stdout.puts("Disk preview: about #{gigabytes(result.fetch("reclaimable_bytes"))} in #{items(result.fetch("items"))}. Nothing was moved.")
+      @stdout.puts("  Size unknown for #{items(result.fetch("unknown_sizes"))}, not included above") if result.fetch("unknown_sizes").positive?
       result.fetch("sections").each do |section|
         @stdout.puts("  #{section.fetch("name")}: #{items(section.fetch("items"))}, about #{gigabytes(section.fetch("bytes"))}")
       end
       return 0 if result.fetch("items").zero?
 
-      @stdout.puts("Read the full list first: ~/.config/mole/clean-list.txt")
+      @stdout.puts("Read the exact list first: #{disk_list}")
       @stdout.puts("Move exactly these items to the Trash within an hour: ai-env-optimizer disk --apply #{result.fetch("token")}")
       0
     end
@@ -287,6 +291,13 @@ module AIOptimizer
 
     def gigabytes(bytes)
       format("%.1f GB", bytes / 1_000_000_000.0)
+    end
+
+    # Only the standard place is shown; a custom one can contain a private name.
+    def disk_list
+      return "#{DiskCleanup::APPROVAL_LIST} in your data folder" unless data_dir == Config.default_data_dir(home_dir)
+
+      Redactor.scrub(File.join(data_dir, DiskCleanup::APPROVAL_LIST), home: home_dir)
     end
 
     def build_disk_cleanup(path)
@@ -392,7 +403,8 @@ module AIOptimizer
         @stdout.puts("Last completed run: #{completed.fetch("generated_at")}, #{completed.fetch("status")}") if completed
         @stdout.puts("Last completed run: the stored receipts could not be read") if unreadable
         if (storage = (completed || payload)["storage"])
-          @stdout.puts("Storage: #{storage.fetch("status")}, #{storage.fetch("unknown_sources", 0)} unknown locations")
+          measured = storage.key?("unknown_sources") ? "#{storage["unknown_sources"]} unknown locations" : "it could not be measured"
+          @stdout.puts("Storage: #{storage.fetch("status")}, #{measured}")
         end
         if (disk = (completed || payload)["disk"])
           size = disk.key?("reclaimable_bytes") ? "about #{gigabytes(disk["reclaimable_bytes"])} can go; review it with ai-env-optimizer disk" : "could not complete"
@@ -435,16 +447,16 @@ module AIOptimizer
     def run_maintenance
       config.claim
       values = begin
-        config.load
+        config.load if StorageWalk.present?(config.path)
       rescue ConfigError
-        config.defaults
+        nil
       end
       # Without a saved or usual workspace root, launchd's own folder would be scanned instead.
-      engine = StorageWalk.present?(config.path) || Dir.exist?(File.join(home_dir, "git")) ? Scanner : Doctor
+      engine = values || Dir.exist?(File.join(home_dir, "git")) ? Scanner : Doctor
       maintenance = Maintenance.new(
         data_dir: data_dir,
         doctor: -> { engine.new(build_context(nil, path: maintenance_path)).run },
-        disk: (-> { build_disk_cleanup(maintenance_path).preview } if values["weekly_disk_preview"] == true),
+        disk: (-> { build_disk_cleanup(maintenance_path).preview } if values && values["weekly_disk_preview"] == true),
         storage: -> { build_storage_report },
         warning_bytes: config.storage_warning_bytes,
         notifier: method(:send_notification)

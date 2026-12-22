@@ -6,9 +6,14 @@ class HostChecksTest < Minitest::Test
   PMSET = "/usr/bin/pmset -g custom"
   UPDATES = "/usr/bin/defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates"
   LOGIN = "/usr/bin/defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser"
+  VAULT = "/usr/bin/fdesetup status"
 
-  def result(stdout = "", status = 0)
-    { stdout: stdout, stderr: "", status: status }
+  def result(stdout = "", status = 0, stderr = "")
+    { stdout: stdout, stderr: stderr, status: status }
+  end
+
+  def unset
+    result("", 1, "Error: Could not find key 'example' in domain 'example'.")
   end
 
   def power(sleep: 0, autorestart: 1)
@@ -30,15 +35,16 @@ class HostChecksTest < Minitest::Test
     FileUtils.mkdir_p(File.dirname(path))
     File.write(path, "fixture")
     extract = ->(key) { "/usr/bin/plutil -extract #{key} raw -o - #{path}" }
-    found = { extract.call("Label") => label ? result("#{label}\n") : result("", 1),
-              extract.call("EnvironmentVariables") => keys.empty? ? result("", 1) : result(keys.join("\n") + "\n") }
+    missing = result("", 1, "error: No value at that key path or invalid key path")
+    found = { extract.call("Label") => label ? result("#{label}\n") : missing, "/usr/bin/plutil -lint -s #{path}" => result("", label ? 0 : 1),
+              extract.call("EnvironmentVariables") => keys.empty? ? missing : result(keys.join("\n") + "\n") }
     found["/bin/launchctl list #{label}"] = state ? result(state) : result("", 113)
     found
   end
 
   def test_restart_settings_are_a_problem_only_on_an_unattended_mac
     in_tmpdir do |home|
-      risky = { PMSET => result(power(sleep: 1, autorestart: 0)), UPDATES => result("1\n"), LOGIN => result("", 1) }
+      risky = { PMSET => result(power(sleep: 1, autorestart: 0)), UPDATES => result("1\n"), LOGIN => unset, VAULT => result("FileVault is Off.\n") }
       assert_equal "info", finding(AIOptimizer::RestartCheck, home, risky).status
 
       found = finding(AIOptimizer::RestartCheck, home, risky, unattended: true)
@@ -47,7 +53,7 @@ class HostChecksTest < Minitest::Test
         assert_includes found.detail, text
       end
 
-      safe = { PMSET => result(power), UPDATES => result("0\n"), LOGIN => result("private-account\n") }
+      safe = { PMSET => result(power), UPDATES => result("0\n"), LOGIN => result("private-account\n"), VAULT => result("FileVault is Off.\n") }
       found = finding(AIOptimizer::RestartCheck, home, safe, unattended: true)
       assert_equal "pass", found.status
       assert_includes found.detail, "Automatic login is on"
@@ -62,6 +68,37 @@ class HostChecksTest < Minitest::Test
       laptop = finding(AIOptimizer::RestartCheck, home, { PMSET => result(power(autorestart: nil)) }, unattended: true)
       assert_equal "pass", laptop.status
       assert_includes laptop.detail, "does not report whether it restarts"
+    end
+  end
+
+  def test_a_restart_setting_that_was_not_measured_is_said_to_be_unknown
+    in_tmpdir do |home|
+      known = { PMSET => result(power), UPDATES => result("0\n"), LOGIN => unset, VAULT => result("FileVault is Off.\n") }
+      { { UPDATES => unset } => "updates by itself is not set", { UPDATES => result("", 124) } => "updates by itself could not be read",
+        { VAULT => result("", 1) } => "FileVault status could not be read", { LOGIN => result("", 124) } => "Automatic login could not be read",
+        { VAULT => result("FileVault is On.\n") } => "must unlock the disk" }.each do |change, text|
+        detail = finding(AIOptimizer::RestartCheck, home, known.merge(change), unattended: true).detail
+        assert_includes detail, text
+        refute_includes detail, "only once someone logs in" unless change.key?(UPDATES)
+      end
+    end
+  end
+
+  def test_launch_agents_that_cannot_be_read_are_not_called_clean
+    in_tmpdir do |home|
+      damaged = launch_agent(home, "damaged", label: nil)
+      assert_equal "unknown", finding(AIOptimizer::BackgroundJobsCheck, home, damaged).status
+      found = finding(AIOptimizer::BillingCheck, home, damaged)
+      assert_equal "warn", found.status
+      assert_includes found.detail, "1 launch agent file could not be read"
+
+      slow = launch_agent(home, "damaged", label: "private.slow", state: "{\n};\n")
+      slow[slow.keys.find { |key| key.include?("EnvironmentVariables") }] = result("", 124)
+      assert_equal "warn", finding(AIOptimizer::BillingCheck, home, slow).status
+      found = finding(AIOptimizer::BackgroundJobsCheck, home, slow)
+      assert_equal "unknown", found.status
+      assert_includes found.detail, "0 of 0 loaded launch agents"
+      assert_includes found.detail, "1 could not be checked"
     end
   end
 
@@ -106,6 +143,7 @@ class HostChecksTest < Minitest::Test
       found = finding(AIOptimizer::BackgroundJobsCheck, home, agents)
       assert_equal "warn", found.status
       assert_includes found.detail, "1 of 4 loaded launch agents"
+      assert_includes found.detail, "1 could not be checked"
       refute_match(/private/, found.to_h.to_s)
       in_tmpdir { |empty| assert_equal "pass", finding(AIOptimizer::BackgroundJobsCheck, empty).status }
     end
@@ -120,8 +158,10 @@ class HostChecksTest < Minitest::Test
         <plist version="1.0"><dict><key>Label</key><string>example.job</string>
         <key>EnvironmentVariables</key><dict><key>ANTHROPIC_API_KEY</key><string>private-value</string></dict></dict></plist>
       PLIST
+      File.write(File.join(File.dirname(path), "no-label.plist"), '<?xml version="1.0"?><plist version="1.0"><dict/></plist>')
+      File.write(File.join(File.dirname(path), "damaged.plist"), "<plist")
       context = Struct.new(:home, :runner).new(home, AIOptimizer::CommandRunner.new(home: home))
-      assert_equal [["example.job", ["ANTHROPIC_API_KEY"]]], AIOptimizer::LaunchAgents.new(context).all.map(&:to_a)
+      assert_equal [[nil, nil], ["example.job", ["ANTHROPIC_API_KEY"]]], AIOptimizer::LaunchAgents.new(context).all.map(&:to_a)
     end
   end
 
@@ -145,6 +185,29 @@ class HostChecksTest < Minitest::Test
       File.delete(File.join(home, ".codex", "auth.json"))
       File.symlink(File.join(home, "missing"), File.join(home, ".codex", "auth.json"))
       assert_includes finding(AIOptimizer::CredentialFilesCheck, home).detail, "1 could not be checked"
+    end
+  end
+
+  def test_login_files_behind_an_access_list_or_a_closed_folder_are_not_called_private
+    in_tmpdir do |home|
+      path = File.join(home, ".codex", "auth.json")
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, "private-token")
+      File.chmod(0o600, path)
+      context = Struct.new(:home, :runner).new(home, AIOptimizer::CommandRunner.new(home: home))
+      check = -> { AIOptimizer::CredentialFilesCheck.new(context).call.first }
+      assert_equal "pass", check.call.status
+      assert system("/bin/chmod", "+a", "everyone deny append", path)
+      assert_equal "pass", check.call.status
+      assert system("/bin/chmod", "+a", "everyone allow read", path)
+      assert_equal "warn", check.call.status
+      assert_includes check.call.detail, "1 open to other accounts"
+
+      File.chmod(0o000, File.dirname(path))
+      assert_equal "warn", check.call.status
+      assert_includes check.call.detail, "0 login files found; 0 open to other accounts or owned by one; 1 could not be checked"
+    ensure
+      File.chmod(0o700, File.join(home, ".codex"))
     end
   end
 
@@ -179,13 +242,14 @@ class HostChecksTest < Minitest::Test
 
   def test_a_data_folder_inside_a_provider_folder_is_explained
     in_tmpdir do |home|
-      context = AIOptimizer::CheckContext.new(
-        home: home, data_dir: File.join(home, ".codex", "cache", "optimizer"), workspace_root: home, path: "",
-        runner: TestSupport::FakeCommandRunner.new, platform: "darwin", architecture: "arm64", macos_version: "15.6"
-      )
-      found = AIOptimizer::ProductCheck.new(context).call.first
-      assert_equal "warn", found.status
-      assert_includes found.message, "inside a folder"
+      statuses = [%w[.codex cache optimizer], %w[.codex custom state], %w[.codex-notes state]].map do |parts|
+        context = AIOptimizer::CheckContext.new(
+          home: home, data_dir: File.join(home, *parts), workspace_root: home, path: "",
+          runner: TestSupport::FakeCommandRunner.new, platform: "darwin", architecture: "arm64", macos_version: "15.6"
+        )
+        AIOptimizer::ProductCheck.new(context).call.first.status
+      end
+      assert_equal %w[warn warn info], statuses
     end
   end
 end
