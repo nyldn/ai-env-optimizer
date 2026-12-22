@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "digest"
-require "find"
 require "json"
 require "set"
 
@@ -94,17 +93,20 @@ module AIOptimizer
 
     def source_candidates(source, cutoff, minimum_bytes)
       if source.symlinked_component?(home: home, data_dir: data_dir)
-        raise OwnershipError, "cleanup source has a symlinked ancestor"
+        raise OwnershipError, "cleanup source #{source.id} is behind a symlink"
       end
 
       root = source.resolve(home: home, data_dir: data_dir)
-      return [] unless File.exist?(root)
+      return [] unless StorageWalk.present?(root)
 
+      refuse_protected_overlap(source, root)
       matches = []
       seen = Set.new
-      Find.find(root) do |entry|
-        stat = File.lstat(entry)
-        raise OwnershipError, "cleanup source contains a symlink" if stat.symlink?
+      StorageWalk.each(root) do |entry, stat|
+        raise OwnershipError, "cleanup source #{source.id} contains a symlink" if stat.symlink?
+        relative = entry == root ? File.basename(entry) : entry[(root.length + 1)..-1]
+        # The data folder can be anywhere, so only the log names this product writes are its own.
+        next if source.base == :data_dir && !Scheduler::LOG_FILES.include?(relative)
         next unless stat.file? && stat.mtime < cutoff
         next unless stat.nlink == 1
 
@@ -112,7 +114,6 @@ module AIOptimizer
         next if seen.include?(identity)
 
         seen << identity
-        relative = entry == root ? File.basename(entry) : entry[(root.length + 1)..-1]
         allocated = allocated_bytes(stat)
         matches << StorageCandidate.new(
           source: source,
@@ -126,9 +127,74 @@ module AIOptimizer
           ]
         ).freeze
       end
-      matches.sum(&:allocated_bytes) >= minimum_bytes ? matches : []
+      return [] if matches.empty? || matches.sum(&:allocated_bytes) < minimum_bytes
+
+      refuse_linked_protected_data(source, root)
+      matches
     rescue SystemCallError
-      raise OwnershipError, "cleanup source could not be inspected safely"
+      raise OwnershipError, "cleanup source #{source.id} could not be inspected safely"
+    end
+
+    # Two different paths can lead to one folder through links in the home or data path.
+    def refuse_protected_overlap(source, root)
+      own = lineage(root)
+      sources.reject { |other| other.cleanup_eligible? || other.unavailable? }.each do |other|
+        theirs = lineage(other.resolve(home: home, data_dir: data_dir))
+        # An unclassified source is a whole provider folder, so it normally contains the cache.
+        next unless theirs.include?(own.first) || (!other.unclassified? && own.include?(theirs.first))
+
+        raise OwnershipError, "cleanup source #{source.id} shares a folder with protected data"
+      end
+    end
+
+    # A worktree or session can be stored in the cache and only linked from its usual folder.
+    def refuse_linked_protected_data(source, root)
+      own = lineage(root).first
+      cache_name = File.basename(root, ".noindex")
+      protected_links.each do |targets, unclassified_name|
+        depth = targets.index(own)
+        # A provider folder's own cache link, such as Cache to Cache.noindex, is normal.
+        next if depth.nil? || (depth.zero? && unclassified_name == cache_name)
+
+        raise OwnershipError, "cleanup source #{source.id} holds data that a protected folder links to"
+      end
+    end
+
+    def protected_links
+      @protected_links ||= begin
+        paths = sources.reject(&:unclassified?).map { |other| other.resolve(home: home, data_dir: data_dir) }
+        classified = StorageWalk.identities(paths)
+        sources.reject { |other| other.cleanup_eligible? || other.unavailable? }.flat_map do |other|
+          links = []
+          root = other.resolve(home: home, data_dir: data_dir)
+          # shortcut: links found inside are not followed further; upgrade if data is kept behind two of them.
+          root = File.realpath(root) if StorageWalk.present?(root) && File.exist?(root)
+          StorageWalk.each(root, skip: other.unclassified? ? classified : {}) do |entry, stat|
+            next unless stat.symlink?
+
+            name = File.basename(entry) if other.unclassified? && File.dirname(entry) == root
+            links << [lineage(entry), name]
+          end
+          links
+        rescue SystemCallError
+          raise OwnershipError, "protected location #{other.id} could not be searched for links into a cache"
+        end
+      end
+    end
+
+    # The identity of a location and of every folder above it, or nothing if it leads nowhere.
+    def lineage(path)
+      current = File.realpath(path)
+      identities = []
+      loop do
+        stat = File.stat(current)
+        identities << [stat.dev, stat.ino]
+        return identities if current == File::SEPARATOR
+
+        current = File.dirname(current)
+      end
+    rescue Errno::ENOENT, Errno::ENOTDIR, Errno::ELOOP
+      []
     end
 
     def allocated_bytes(stat)

@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Check out tagged source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the rollback test needs the v0.3.0 tag
       - name: Verify tag and version match
         run: |
           version="$(tr -d '[:space:]' < VERSION)"
@@ -27,7 +29,9 @@ jobs:
           /usr/bin/ruby -w test/test_all.rb
           scripts/check-syntax.sh
       - name: Build release assets
-        run: scripts/build-release.sh
+        run: |
+          scripts/build-release.sh
+          test/install_test.sh
       - name: Attest release archive
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

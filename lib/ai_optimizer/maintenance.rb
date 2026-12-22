@@ -6,7 +6,49 @@ require "time"
 
 module AIOptimizer
   class Maintenance
+    RECEIPT_KEYS = %w[schema_version product compatibility generated_at status exit_code summary storage].freeze
+    RECEIPT_EXIT_CODES = { "passed" => 0, "failed" => 1, "unknown" => 3, "skipped_outside_window" => 0 }.freeze
+    STORAGE_KEYS = %w[allocated_bytes protected_bytes reclaimable_bytes unknown_sources].freeze
+
     attr_reader :data_dir
+
+    # Returns the last receipt, or nil if there is none. Only a receipt this product
+    # could have written is returned, so the report can never repeat other content.
+    def self.latest_receipt(data_dir)
+      reports = File.join(data_dir, "reports")
+      path = File.join(reports, "latest-run.json")
+      return nil unless StorageWalk.present?(path)
+      if [data_dir, reports, path].any? { |item| File.symlink?(item) } || !File.file?(path)
+        raise OwnershipError, "latest report must not be behind a symlink"
+      end
+
+      receipt = JSON.parse(File.binread(path))
+      raise InternalError, "latest report is invalid" unless valid_receipt?(receipt)
+
+      receipt
+    rescue JSON::ParserError
+      raise InternalError, "latest report is invalid"
+    end
+
+    def self.valid_receipt?(receipt)
+      return false unless receipt.is_a?(Hash) && (receipt.keys - RECEIPT_KEYS).empty?
+
+      storage = receipt.fetch("storage", { "status" => "healthy" })
+      ([Config::PRODUCT_ID] + Config::LEGACY_PRODUCT_IDS).include?(receipt["product"]) &&
+        [nil, { "legacy_names" => Config::LEGACY_PRODUCT_IDS }].include?(receipt["compatibility"]) &&
+        receipt["schema_version"].is_a?(Integer) &&
+        RECEIPT_EXIT_CODES.key?(receipt["status"]) && RECEIPT_EXIT_CODES[receipt["status"]] == receipt["exit_code"] &&
+        receipt["generated_at"].to_s.match?(/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\z/) &&
+        counts?(receipt["summary"], Finding::STATUSES) && storage.is_a?(Hash) &&
+        %w[healthy warning unknown].include?(storage["status"]) &&
+        counts?(storage.reject { |key, _value| key == "status" }, STORAGE_KEYS)
+    end
+    private_class_method :valid_receipt?
+
+    def self.counts?(value, keys)
+      value.is_a?(Hash) && (value.keys - keys).empty? && value.values.all? { |count| count.is_a?(Integer) && count >= 0 }
+    end
+    private_class_method :counts?
 
     def initialize(data_dir:, clock: -> { Time.now }, doctor: nil, storage: nil,
                    warning_bytes: Config::DEFAULT_STORAGE_WARNING_BYTES)
@@ -70,12 +112,18 @@ module AIOptimizer
     def storage_summary
       summary = @storage.call.summary
       allocated = nonnegative_integer(summary, "allocated_bytes")
+      unknown = nonnegative_integer(summary, "unknown_sources")
+      status = if allocated > @warning_bytes
+                 "warning"
+               else
+                 unknown.positive? ? "unknown" : "healthy"
+               end
       {
-        "status" => allocated >= @warning_bytes ? "warning" : "healthy",
+        "status" => status,
         "allocated_bytes" => allocated,
         "protected_bytes" => nonnegative_integer(summary, "protected_bytes"),
         "reclaimable_bytes" => nonnegative_integer(summary, "reclaimable_bytes"),
-        "unknown_sources" => nonnegative_integer(summary, "unknown_sources")
+        "unknown_sources" => unknown
       }
     end
 
@@ -94,15 +142,7 @@ module AIOptimizer
       target = File.join(reports_dir, "latest-run.json")
       raise OwnershipError, "receipt path must not be a symlink" if File.symlink?(target)
 
-      temporary = File.join(reports_dir, ".latest-run.#{Process.pid}.tmp")
-      File.open(temporary, File::WRONLY | File::CREAT | File::TRUNC, 0o600) do |file|
-        file.write(JSON.pretty_generate(receipt) + "\n")
-        file.flush
-        file.fsync
-      end
-      File.rename(temporary, target)
-    ensure
-      FileUtils.rm_f(temporary) if defined?(temporary) && temporary && File.exist?(temporary)
+      TemporaryFile.replace(target, JSON.pretty_generate(receipt) + "\n", 0o600)
     end
   end
 end

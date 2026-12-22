@@ -9,6 +9,21 @@ module AIOptimizer
     LABEL = "io.github.nyldn.ai-optimizer.daily"
     LOG_FILES = %w[daily.out.log daily.err.log].freeze
     WRAPPER_NAME = "ai-optimizer-maintenance-v1"
+    # launchctl error 112 and 113: no such domain, no such service.
+    NOT_LOADED_STATUSES = [112, 113].freeze
+    # The exact layout of every launch agent this product has written since 0.1. Any other key,
+    # such as Program, would make it a different job.
+    OWNED_PLIST = %r{\A<\?xml[^>]*>\s*<!DOCTYPE[^>]*>\s*<plist\ version="1\.0">\s*<dict>\s*
+      <key>Label</key>\s*<string>#{Regexp.escape(LABEL)}</string>\s*<key>ProgramArguments</key>\s*<array>\s*
+      (?:<string>[^<]*/ai-optimizer-maintenance(?:-v1-[0-9a-f]{12})?</string>|
+         (?:<string>/usr/bin/env</string>\s*)?<string>[^<]*/ai(?:-env)?-optimizer</string>\s*<string>run-maintenance</string>)
+      \s*</array>
+      (?:\s*<key>(?:ProcessType|StandardOutPath|StandardErrorPath)</key>\s*<string>[^<]*</string>|
+         \s*<key>(?:StartCalendarInterval|EnvironmentVariables)</key>\s*
+         <dict>(?:\s*<key>[^<]*</key>\s*(?:<string>[^<]*</string>|<integer>\d+</integer>))*\s*</dict>)*
+      \s*</dict>\s*</plist>\s*\z}x.freeze
+    LAUNCHER_NAME = /\Aai-optimizer-maintenance(?:-v1-[0-9a-f]{12})?\z/.freeze
+    LAUNCHER_CONTENT = /\A#!\/bin\/sh\nexec (?:'.+'|"\$AI_OPTIMIZER_EXECUTABLE") run-maintenance\n\z/m.freeze
 
     attr_reader :launch_agents_dir, :data_dir, :executable, :uid, :runner
 
@@ -20,6 +35,11 @@ module AIOptimizer
       @runner = runner
     end
 
+    # True only for a maintenance launcher that this product wrote.
+    def self.launcher?(path)
+      File.basename(path).match?(LAUNCHER_NAME) && File.lstat(path).file? && File.binread(path).match?(LAUNCHER_CONTENT)
+    end
+
     def plist_path
       File.join(launch_agents_dir, "#{LABEL}.plist")
     end
@@ -29,18 +49,14 @@ module AIOptimizer
       minute = Integer(minute)
       validate_time(hour, minute, force_outside_window)
       ensure_owned_paths
+      yield if block_given? # lets the caller claim the data directory once the request is valid
       FileUtils.mkdir_p(launch_agents_dir, mode: 0o700)
       secure_log_files
       write_maintenance_wrapper
 
       previous_content = File.file?(plist_path) ? File.binread(plist_path) : nil
 
-      temporary = File.join(launch_agents_dir, ".#{LABEL}.plist.tmp")
-      File.open(temporary, File::WRONLY | File::CREAT | File::TRUNC, 0o600) do |file|
-        file.write(plist(hour, minute))
-        file.flush
-        file.fsync
-      end
+      temporary = TemporaryFile.create(launch_agents_dir, LABEL, plist(hour, minute), 0o600)
       validation = runner.run(["/usr/bin/plutil", "-lint", temporary], timeout: 5)
       raise InternalError, "generated launchd plist failed validation" unless validation.success?
 
@@ -49,17 +65,17 @@ module AIOptimizer
         bootout = runner.run(["/bin/launchctl", "bootout", service_target], timeout: 10)
         raise InternalError, "launchd bootout failed; previous schedule was preserved" unless bootout.success?
       end
-      File.rename(temporary, plist_path)
-      result = runner.run(["/bin/launchctl", "bootstrap", domain_target, plist_path], timeout: 10)
-      unless result.success?
-        restore_previous_plist(previous_content, temporary)
-        runner.run(["/bin/launchctl", "bootstrap", domain_target, plist_path], timeout: 10) if was_loaded && previous_content
-        raise InternalError, "launchd bootstrap failed; previous schedule was restored"
+      begin
+        File.rename(temporary, plist_path)
+        bootstrap
+      rescue SystemCallError, InternalError
+        restore_previous_schedule(previous_content, was_loaded)
+        raise InternalError, previous_content ? "launchd bootstrap failed; previous schedule was restored" : "launchd bootstrap failed; nothing was scheduled"
       end
 
       { "label" => LABEL, "hour" => hour, "minute" => minute, "loaded" => true }
     ensure
-      FileUtils.rm_f(temporary) if defined?(temporary) && temporary && File.exist?(temporary)
+      FileUtils.rm_f(temporary) if temporary
     end
 
     def status
@@ -76,7 +92,14 @@ module AIOptimizer
         result = runner.run(["/bin/launchctl", "bootout", service_target], timeout: 10)
         raise InternalError, "launchd bootout failed; plist was preserved" unless result.success?
       end
-      FileUtils.rm_f(plist_path)
+      begin
+        File.unlink(plist_path)
+      rescue Errno::ENOENT
+        nil
+      rescue SystemCallError
+        raise InternalError, "the evening job was stopped, but its launch agent file could not be removed, " \
+          "so it would return at the next login; make the LaunchAgents folder writable and retry"
+      end
       { "label" => LABEL, "loaded" => false, "plist_present" => false }
     end
 
@@ -98,28 +121,41 @@ module AIOptimizer
     def ensure_owned_paths
       raise OwnershipError, "LaunchAgents directory must not be a symlink" if File.symlink?(launch_agents_dir)
       raise OwnershipError, "refusing to replace a symlinked launch agent" if File.symlink?(plist_path)
-      return unless File.file?(plist_path)
+      return unless StorageWalk.present?(plist_path)
 
-      content = File.binread(plist_path, 64_000)
-      versioned_wrapper = %r{/#{Regexp.escape(WRAPPER_NAME)}-[0-9a-f]{12}</string>}
-      command_owned = content.include?("<string>run-maintenance</string>") ||
-                      content.include?("/ai-optimizer-maintenance</string>") ||
-                      content.match?(versioned_wrapper)
-      owned = content.include?("<string>#{LABEL}</string>") && command_owned
-      raise OwnershipError, "existing launch agent is not provably owned by AI Environment Optimizer" unless owned
+      content = File.file?(plist_path) ? File.binread(plist_path) : ""
+      launcher = content[%r{<string>([^<]*/ai-optimizer-maintenance[^<]*)</string>}, 1]
+      launcher = CGI.unescapeHTML(launcher) if launcher
+      # A launcher that still exists must be one this product wrote. A deleted one proves nothing.
+      foreign = launcher && StorageWalk.present?(launcher) && !self.class.launcher?(launcher)
+      return if content.match?(OWNED_PLIST) && !foreign
+
+      raise OwnershipError, "existing launch agent is not provably owned by AI Environment Optimizer"
     end
 
-    def restore_previous_plist(previous_content, temporary)
-      if previous_content
-        File.open(temporary, File::WRONLY | File::CREAT | File::TRUNC, 0o600) do |file|
-          file.write(previous_content)
-          file.flush
-          file.fsync
-        end
-        File.rename(temporary, plist_path)
-      else
+    def bootstrap
+      result = runner.run(["/bin/launchctl", "bootstrap", domain_target, plist_path], timeout: 10)
+      raise InternalError, "launchd bootstrap failed" unless result.success?
+    end
+
+    def restore_previous_schedule(previous_content, was_loaded)
+      unless previous_content
         FileUtils.rm_f(plist_path)
+        raise InternalError, "launchd bootstrap failed; the loaded job had no saved schedule to restore" if was_loaded
+
+        return
       end
+
+      if !File.file?(plist_path) || File.binread(plist_path) != previous_content
+        TemporaryFile.replace(plist_path, previous_content, 0o600)
+      end
+      bootstrap if was_loaded
+    rescue SystemCallError
+      raise InternalError, "launchd bootstrap failed and the previous schedule could not be reloaded; run schedule again"
+    rescue InternalError
+      raise unless previous_content
+
+      raise InternalError, "launchd bootstrap failed and the previous schedule could not be reloaded; run schedule again"
     end
 
     def secure_log_files
@@ -134,11 +170,19 @@ module AIOptimizer
         path = File.join(log_dir, name)
         raise OwnershipError, "refusing to use a symlinked log file" if File.symlink?(path)
 
-        flags = File::WRONLY | File::CREAT | File::APPEND | File::NOFOLLOW
-        File.open(path, flags, 0o600) { |file| file.chmod(0o600) }
+        # Without NONBLOCK, opening a named pipe would wait forever.
+        flags = File::WRONLY | File::CREAT | File::APPEND | File::NOFOLLOW | File::NONBLOCK
+        File.open(path, flags, 0o600) do |file|
+          raise OwnershipError, "refusing to use a log that is not a regular file" unless file.stat.file?
+          raise OwnershipError, "refusing to use a hard-linked log file" if file.stat.nlink > 1
+
+          file.chmod(0o600)
+        end
       end
     rescue Errno::ELOOP
       raise OwnershipError, "refusing to use a symlinked log file"
+    rescue Errno::ENXIO
+      raise OwnershipError, "refusing to use a log that is not a regular file"
     end
 
     def maintenance_wrapper_path
@@ -165,25 +209,33 @@ module AIOptimizer
         existing = File.file?(maintenance_wrapper_path) && File.binread(maintenance_wrapper_path)
         expected = maintenance_wrapper_content.dup.force_encoding(Encoding::BINARY)
         raise OwnershipError, "existing maintenance launcher does not match AI Environment Optimizer" unless existing == expected
+        raise OwnershipError, "refusing to use a hard-linked maintenance launcher" if File.stat(maintenance_wrapper_path).nlink > 1
 
         File.chmod(0o700, maintenance_wrapper_path)
         return
       end
 
-      temporary = File.join(bin_dir, ".#{File.basename(maintenance_wrapper_path)}.#{Process.pid}.tmp")
-      File.open(temporary, File::WRONLY | File::CREAT | File::EXCL, 0o700) do |file|
-        file.write(maintenance_wrapper_content)
-        file.flush
-        file.fsync
-      end
-      File.chmod(0o700, temporary)
-      File.rename(temporary, maintenance_wrapper_path)
-    ensure
-      FileUtils.rm_f(temporary) if defined?(temporary) && temporary && File.exist?(temporary)
+      TemporaryFile.replace(maintenance_wrapper_path, maintenance_wrapper_content, 0o700)
     end
 
     def loaded?
-      runner.run(["/bin/launchctl", "print", service_target], timeout: 5).success?
+      result = runner.run(["/bin/launchctl", "print", service_target], timeout: 5)
+      return false if NOT_LOADED_STATUSES.include?(result.status)
+      raise InternalError, "launchd state could not be determined" unless result.success?
+
+      # Only this folder's launch agent may be stopped. A job loaded from anywhere else is
+      # reported, because calling it absent would leave it running after an uninstall.
+      registered = result.stdout.to_s[/^\s*path = (.+)$/, 1].to_s
+      # Two different paths can look the same once private parts are redacted.
+      return true if registered == Redactor.scrub(plist_path, home: Dir.home) && !registered.include?("redacted]")
+      return true if registered.start_with?("/", "~/") && File.identical?(File.expand_path(registered), plist_path)
+
+      if registered.include?("redacted]")
+        raise OwnershipError, "the loaded evening job's folder has a name that looks like a secret, so it could not be " \
+          "compared; stop the job with launchctl bootout #{service_target} and retry"
+      end
+      raise OwnershipError, "an evening job is loaded that was not scheduled from this LaunchAgents folder; " \
+        "set AI_ENV_OPTIMIZER_LAUNCH_AGENTS_DIR to the folder it was scheduled from and retry"
     end
 
     def domain_target

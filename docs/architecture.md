@@ -35,6 +35,14 @@ Statuses are `pass`, `warn`, `fail`, `info`, `skip`, and `unknown`.
 Required `fail` or `unknown` findings exit 1. A top-level internal failure
 exits 3.
 
+## MCP inventory
+
+Counts come from configuration files only; no provider CLI or server is run.
+System Ruby 2.6 has no TOML parser, so `codex_config.rb` follows just enough
+structure to find Codex server names. A file it cannot follow becomes a parse
+warning, never a count. Each provider is read separately, so one failure does
+not hide the other result.
+
 ## Desktop inspection
 
 Desktop checks read bounded app metadata through macOS `plutil` and inspect
@@ -66,7 +74,9 @@ configuration.
 
 The scanner uses `lstat`, refuses symlinked source ancestors, does not follow
 symlinks, de-duplicates allocation by device and inode, and emits only source
-IDs and aggregates. Cleanup preview selects old eligible files and hashes its
+IDs and aggregates. Protected sources are measured first, so a file shared with
+a cache counts as protected. A folder that cannot be listed makes its source
+unknown. Cleanup preview selects old eligible files and hashes its
 options plus filesystem identity metadata into a token. Apply recomputes that
 set, checks provider processes and filesystem devices, then uses atomic rename
 operations into a new mode-0700 folder under the current user's Trash. There

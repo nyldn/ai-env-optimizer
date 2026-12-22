@@ -19,7 +19,7 @@ module AIOptimizer
       ["codex.packages", "codex", :home, [".codex", "packages"], "active", false, []],
       ["codex.plugins", "codex", :home, [".codex", "plugins"], "active", false, []],
       ["codex.worktrees", "codex", :home, [".codex", "worktrees"], "active", false, []],
-      ["codex.cache", "codex", :home, [".codex", "cache"], "regenerable", true, ["Codex"]],
+      ["codex.cache", "codex", :home, [".codex", "cache"], "regenerable", true, %w[Codex codex ChatGPT]],
       ["claude_mem.index", "claude-mem", :home, [".claude-mem", "chroma"], "historical", false, []],
       ["claude_mem.database", "claude-mem", :home, [".claude-mem", "claude-mem.db"], "historical", false, []],
       ["claude_mem.logs", "claude-mem", :home, [".claude-mem", "logs"], "bounded_logs", false, []],
@@ -36,7 +36,7 @@ module AIOptimizer
     def initialize(home:, data_dir:)
       @home = File.expand_path(home)
       @data_dir = File.expand_path(data_dir)
-      @sources = (DEFINITIONS + profile_definitions).map do |id, provider, base, components, classification, eligible, processes|
+      @sources = (DEFINITIONS + profile_definitions + legacy_app_cache).map do |id, provider, base, components, classification, eligible, processes, unavailable|
         StorageSource.new(
           id: id,
           provider: provider,
@@ -44,7 +44,8 @@ module AIOptimizer
           components: id == "claude.app_cache" ? app_cache_components(components) : components,
           classification: classification,
           cleanup_eligible: eligible,
-          process_names: processes
+          process_names: processes,
+          unavailable: unavailable || false
         )
       end.freeze
       validate_unique_ids
@@ -59,23 +60,45 @@ module AIOptimizer
       File.directory?(File.join(home, "Library", "Application Support", *noindex)) ? noindex : components
     end
 
+    # Cache is separate data unless it is the usual link to Cache.noindex.
+    def legacy_app_cache
+      cache = File.join(home, "Library", "Application Support", "Claude", "Cache")
+      return [] unless File.directory?("#{cache}.noindex") && StorageWalk.present?(cache)
+      return [] if File.symlink?(cache) && real_path(cache) == real_path("#{cache}.noindex")
+
+      [["claude.app_cache_legacy", "claude", :application_support, %w[Claude Cache], "regenerable", true, ["Claude"]]]
+    end
+
     # Extra profiles are numbered because their directory names can be private.
     def profile_definitions
-      entries = begin
-        Dir.children(home).sort
-      rescue SystemCallError
-        []
-      end
+      entries = Dir.children(home).sort
       PROFILE_MARKERS.flat_map do |provider, markers|
         profiles = entries.select do |name|
-          path = File.join(home, name)
-          name.start_with?(".#{provider}-") && name != ".claude-mem" &&
-            !File.symlink?(path) && markers.any? { |marker| File.file?(File.join(path, marker)) }
+          name.start_with?(".#{provider}-") && name != ".claude-mem" && profile?(File.join(home, name), markers)
         end
-        profiles.each_with_index.map do |name, index|
+        # A link to a profile already listed adds nothing; any other link is reported as unknown.
+        links, directories = profiles.partition { |name| File.symlink?(File.join(home, name)) }
+        listed = (directories + [".#{provider}"]).map { |name| real_path(File.join(home, name)) }.compact
+        links.reject! { |name| listed.include?(real_path(File.join(home, name))) }
+        (directories + links).sort.each_with_index.map do |name, index|
           ["#{provider}.profile_#{index + 1}", provider, :home, [name], "unclassified", false, []]
         end
       end
+    rescue SystemCallError
+      [["home.profiles", "ai-env-optimizer", :home, ["profiles"], "unclassified", false, [], true]]
+    end
+
+    # A directory that cannot be searched is kept, so its size is reported as unknown.
+    def profile?(path, markers)
+      return false unless File.directory?(path)
+
+      !File.executable?(path) || markers.any? { |marker| File.file?(File.join(path, marker)) }
+    end
+
+    def real_path(path)
+      File.realpath(path)
+    rescue SystemCallError
+      nil
     end
 
     def validate_unique_ids
@@ -85,6 +108,7 @@ module AIOptimizer
 
     def validate_non_overlapping_paths
       paths = sources.reject(&:unclassified?).map { |source| source.resolve(home: home, data_dir: data_dir) }
+      # Cleanup also compares the real folders, which covers links and letter case.
       paths.combination(2) do |left, right|
         left_prefix = left.end_with?(File::SEPARATOR) ? left : left + File::SEPARATOR
         right_prefix = right.end_with?(File::SEPARATOR) ? right : right + File::SEPARATOR

@@ -4,7 +4,7 @@ require "open3"
 require "timeout"
 
 module AIOptimizer
-  CommandResult = Struct.new(:command, :status, :stdout, :stderr, :timed_out, :duration) do
+  CommandResult = Struct.new(:command, :status, :stdout, :stderr, :timed_out, :duration, :incomplete) do
     def success?
       status == 0 && !timed_out
     end
@@ -20,6 +20,9 @@ module AIOptimizer
   end
 
   class CommandRunner
+    MAX_CAPTURE_BYTES = 1_048_576
+    PIPE_GRACE_SECONDS = 1
+
     def initialize(home: Dir.home)
       @home = File.expand_path(home)
     end
@@ -32,11 +35,11 @@ module AIOptimizer
       stderr_text = ""
       status = nil
       timed_out = false
+      incomplete = false
 
       Open3.popen3(env, *argv, pgroup: true) do |stdin, stdout, stderr, wait_thread|
         stdin.close
-        stdout_reader = Thread.new { stdout.read }
-        stderr_reader = Thread.new { stderr.read }
+        readers = [drain(stdout), drain(stderr)]
         begin
           Timeout.timeout(timeout) { status = wait_thread.value.exitstatus }
         rescue Timeout::Error
@@ -44,8 +47,15 @@ module AIOptimizer
           terminate_process_group(wait_thread.pid)
           status = 124
         ensure
-          stdout_text = stdout_reader.value
-          stderr_text = stderr_reader.value
+          # A surviving descendant can hold a pipe open after the command exits.
+          stdout_text, stderr_text = readers.map do |thread, buffer|
+            unless thread.join(PIPE_GRACE_SECONDS)
+              incomplete = true
+              thread.kill
+            end
+            incomplete = true if thread[:truncated]
+            buffer.dup.force_encoding(Encoding::UTF_8).scrub("?")
+          end
         end
       end
 
@@ -55,9 +65,10 @@ module AIOptimizer
         Redactor.scrub(stdout_text, home: @home),
         Redactor.scrub(stderr_text, home: @home),
         timed_out,
-        (monotonic_time - started).round(3)
+        (monotonic_time - started).round(3),
+        incomplete
       )
-    rescue Errno::ENOENT => error
+    rescue SystemCallError => error
       CommandResult.new(
         File.basename(argv.first.to_s),
         127,
@@ -69,6 +80,21 @@ module AIOptimizer
     end
 
     private
+
+    def drain(io)
+      buffer = String.new
+      thread = Thread.new do
+        loop do
+          chunk = io.readpartial(16_384)
+          room = MAX_CAPTURE_BYTES - buffer.bytesize
+          Thread.current[:truncated] = true if chunk.bytesize > room
+          buffer << chunk.byteslice(0, room)
+        end
+      rescue IOError, SystemCallError
+        nil # end of output
+      end
+      [thread, buffer]
+    end
 
     def monotonic_time
       Process.clock_gettime(Process::CLOCK_MONOTONIC)

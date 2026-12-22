@@ -156,4 +156,149 @@ class CleanupPlannerTest < Minitest::Test
       end
     end
   end
+
+  def test_unlistable_directory_refuses_the_preview
+    in_tmpdir do |home|
+      cache = source(id: "test.cache", components: ["cache"], classification: "regenerable", eligible: true)
+      locked = File.join(home, "cache", "locked")
+      FileUtils.mkdir_p(locked)
+      File.chmod(0, locked)
+      assert_raises(AIOptimizer::OwnershipError) { planner(home, [cache]).preview(older_than_days: 30, min_size_mb: 1) }
+    ensure
+      File.chmod(0o700, locked)
+    end
+  end
+
+  def test_file_deleted_during_the_preview_is_skipped
+    in_tmpdir do |home|
+      cache = source(id: "test.cache", components: ["cache"], classification: "regenerable", eligible: true)
+      vanished = File.join(home, "cache", "vanished")
+      write_old_file(File.join(home, "cache", "stays"))
+      write_old_file(vanished)
+      original = File.method(:lstat)
+      reader = lambda do |path|
+        File.delete(vanished) if path == vanished && File.exist?(vanished)
+        original.call(path)
+      end
+
+      plan = File.stub(:lstat, reader) { planner(home, [cache]).preview(older_than_days: 30, min_size_mb: 1) }
+      assert_equal ["stays"], plan.candidates.map(&:relative_path)
+    end
+  end
+
+  def test_protected_data_reached_through_another_path_is_refused
+    in_tmpdir do |home|
+      cache = source(id: "test.cache", components: %w[provider cache], classification: "regenerable", eligible: true)
+      protected_source = source(id: "test.worktrees", components: %w[provider worktrees], classification: "active", eligible: false)
+      write_old_file(File.join(home, "provider", "cache", "branch", "work"))
+      cleanup_planner = planner(home, [cache, protected_source])
+      assert_equal 1, cleanup_planner.preview(older_than_days: 30, min_size_mb: 1).candidates.length
+
+      # Protected data stored in the cache, then the cache's own folder stored in protected data.
+      [File.join(home, "provider", "cache", "branch"), File.join(home, "provider")].each do |target|
+        File.symlink(target, File.join(home, "provider", "worktrees"))
+        error = assert_raises(AIOptimizer::OwnershipError) { cleanup_planner.preview(older_than_days: 30, min_size_mb: 1) }
+        assert_includes error.message, "test.cache"
+        File.delete(File.join(home, "provider", "worktrees"))
+      end
+    end
+  end
+
+  # macOS itself links /tmp to /private/tmp, so that link is not refused as a user's link is.
+  def test_data_directory_that_is_a_protected_folder_by_another_path_is_refused
+    Dir.mktmpdir("ai-optimizer-test-", "/private/tmp") do |home|
+      write_old_file(File.join(home, ".codex", "worktrees", "branch", "logs", "daily.out.log"))
+      data_dir = File.join(home.delete_prefix("/private"), ".codex", "worktrees", "branch")
+      catalog = AIOptimizer::StorageCatalog.new(home: home, data_dir: data_dir)
+      cleanup_planner = AIOptimizer::CleanupPlanner.new(sources: catalog.sources, home: home, data_dir: data_dir, clock: -> { NOW })
+      error = assert_raises(AIOptimizer::OwnershipError) { cleanup_planner.preview(older_than_days: 30, min_size_mb: 1) }
+      assert_includes error.message, "shares a folder with protected data"
+    end
+  end
+
+  def test_only_the_logs_this_product_writes_are_cleaned_from_its_data_folder
+    in_tmpdir do |home|
+      data_dir = File.join(home, ".claude-work", "optimizer")
+      %w[daily.out.log session.jsonl nested/daily.err.log].each { |name| write_old_file(File.join(data_dir, "logs", name)) }
+      catalog = AIOptimizer::StorageCatalog.new(home: home, data_dir: data_dir)
+      plan = AIOptimizer::CleanupPlanner.new(sources: catalog.sources, home: home, data_dir: data_dir, clock: -> { NOW })
+                                        .preview(older_than_days: 30, min_size_mb: 1)
+      assert_equal ["daily.out.log"], plan.candidates.map(&:relative_path)
+    end
+  end
+
+  def test_protected_folder_in_another_letter_case_is_refused
+    in_tmpdir do |home|
+      data_dir = File.join(home, ".codex", "Worktrees", "state")
+      write_old_file(File.join(data_dir, "logs", "daily.out.log"))
+      skip "case-sensitive volume" unless File.exist?(data_dir.downcase.sub(home.downcase, home))
+      catalog = AIOptimizer::StorageCatalog.new(home: home, data_dir: data_dir)
+      cleanup_planner = AIOptimizer::CleanupPlanner.new(sources: catalog.sources, home: home, data_dir: data_dir, clock: -> { NOW })
+      assert_raises(AIOptimizer::OwnershipError) { cleanup_planner.preview(older_than_days: 30, min_size_mb: 1) }
+    end
+  end
+
+  def test_one_worktree_linked_into_the_cache_is_refused
+    in_tmpdir do |home|
+      work = File.join(home, ".codex", "cache", "branch")
+      write_old_file(File.join(work, "work"))
+      catalog = AIOptimizer::StorageCatalog.new(home: home, data_dir: File.join(home, "data"))
+      preview = -> { planner(home, catalog.sources).preview(older_than_days: 30, min_size_mb: 1) }
+      assert_equal 1, preview.call.candidates.length
+
+      FileUtils.mkdir_p(File.join(home, ".codex", "worktrees", "group"))
+      link = File.join(home, ".codex", "worktrees", "group", "branch")
+      [work, File.join(home, ".codex", "cache")].each do |target|
+        File.symlink(target, link)
+        assert_raises(AIOptimizer::OwnershipError) { preview.call }
+        File.delete(link)
+      end
+      # A link that leads nowhere holds no data.
+      File.symlink("loop", File.join(home, ".codex", "worktrees", "group", "loop"))
+      assert_equal 1, preview.call.candidates.length
+    end
+  end
+
+  def test_another_profile_that_keeps_its_sessions_in_the_cache_is_refused
+    in_tmpdir do |home|
+      cache = File.join(home, ".codex", "cache")
+      write_old_file(File.join(cache, "session"))
+      profile = File.join(home, ".codex-work")
+      FileUtils.mkdir_p(profile)
+      File.write(File.join(profile, "config.toml"), "")
+      catalog = AIOptimizer::StorageCatalog.new(home: home, data_dir: File.join(home, "data"))
+      preview = -> { planner(home, catalog.sources).preview(older_than_days: 30, min_size_mb: 1) }
+
+      File.symlink(cache, File.join(profile, "cache"))
+      assert_equal 1, preview.call.candidates.length
+      File.symlink(cache, File.join(profile, "sessions"))
+      assert_raises(AIOptimizer::OwnershipError) { preview.call }
+    end
+  end
+
+  def test_a_moved_worktrees_folder_that_links_back_into_the_cache_is_refused
+    in_tmpdir do |home|
+      write_old_file(File.join(home, ".codex", "cache", "branch", "work"))
+      elsewhere = File.join(home, "elsewhere")
+      Dir.mkdir(elsewhere)
+      File.symlink(File.join(home, ".codex", "cache", "branch"), File.join(elsewhere, "branch"))
+      File.symlink(elsewhere, File.join(home, ".codex", "worktrees"))
+      catalog = AIOptimizer::StorageCatalog.new(home: home, data_dir: File.join(home, "data"))
+      assert_raises(AIOptimizer::OwnershipError) { planner(home, catalog.sources).preview(older_than_days: 30, min_size_mb: 1) }
+    end
+  end
+
+  def test_a_protected_folder_that_cannot_be_searched_is_named
+    in_tmpdir do |home|
+      write_old_file(File.join(home, ".codex", "cache", "old"))
+      locked = File.join(home, ".codex", "sessions", "locked")
+      FileUtils.mkdir_p(locked)
+      File.chmod(0, locked)
+      catalog = AIOptimizer::StorageCatalog.new(home: home, data_dir: File.join(home, "data"))
+      error = assert_raises(AIOptimizer::OwnershipError) { planner(home, catalog.sources).preview(older_than_days: 30, min_size_mb: 1) }
+      assert_includes error.message, "codex.sessions"
+    ensure
+      File.chmod(0o700, locked)
+    end
+  end
 end

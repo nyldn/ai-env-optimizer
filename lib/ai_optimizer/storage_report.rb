@@ -47,6 +47,8 @@ module AIOptimizer
         "version" => version,
         "generated_at" => generated_at.iso8601,
         "summary" => summary,
+        "warning_bytes" => warning_bytes,
+        "over_warning_threshold" => over_warning_threshold?,
         "sources" => measurements
       }
     end
@@ -61,7 +63,7 @@ module AIOptimizer
         "AI Environment Optimizer storage #{version}",
         "",
         "Allocated: #{format_bytes(totals.fetch("allocated_bytes"))}",
-        "Potentially reclaimable: #{format_bytes(totals.fetch("reclaimable_bytes"))}",
+        "Potentially reclaimable (upper bound): #{format_bytes(totals.fetch("reclaimable_bytes"))}",
         "Protected: #{format_bytes(totals.fetch("protected_bytes"))}",
         "Unclassified (included in protected): #{format_bytes(totals.fetch("unclassified_bytes"))}",
         ""
@@ -69,12 +71,25 @@ module AIOptimizer
       measurements.each do |item|
         lines << "[#{label(item)}] #{item.fetch("id")} - #{format_bytes(item.fetch("allocated_bytes"))} (#{item.fetch("classification")})"
       end
+      if totals.fetch("unknown_sources").positive?
+        lines << ""
+        lines << "Next: UNKNOWN locations are symlinks or contain something this user cannot read, so totals are incomplete. " \
+          "See Storage reports UNKNOWN in docs/troubleshooting.md."
+      end
+      if over_warning_threshold?
+        lines << ""
+        lines << "Note: allocated storage is over the #{format_bytes(warning_bytes)} warning threshold; --strict exits 1."
+      end
       lines.join("\n") + "\n"
+    end
+
+    def over_warning_threshold?
+      summary.fetch("allocated_bytes") > warning_bytes
     end
 
     def exit_code(strict: false)
       return 1 if summary.fetch("unknown_sources").positive?
-      return 1 if strict && summary.fetch("allocated_bytes") >= warning_bytes
+      return 1 if strict && over_warning_threshold?
 
       0
     end

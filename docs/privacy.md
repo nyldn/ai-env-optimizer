@@ -7,11 +7,19 @@ AI Environment Optimizer has no telemetry and sends no diagnostic data anywhere.
 The doctor may inspect:
 
 - macOS version and architecture;
-- executable presence and version output;
-- whether Claude Code and Codex MCP configuration can be parsed;
+- executable presence and version output, from which only the version number is
+  reported. This runs `--version` for tools found on PATH, so a wrapper script
+  there does whatever it does for that flag;
+- whether Claude Code and Codex MCP configuration can be parsed, and how many
+  servers it defines, including `.mcp.json` in projects Claude Code has recorded;
 - counts, basic frontmatter health, and SKILL.md content hashes (compared
   locally, never reported) for known skill directories;
-- counts and Git state for direct child workspaces;
+- counts and Git state for direct child workspaces, read with Git's optional
+  locks, file-system monitor hooks, and content filters such as Git LFS disabled.
+  A workspace whose filters cannot all be disabled is reported as unchecked, and
+  uncommitted changes inside submodules are not looked for. Git may not contact a
+  remote, so a partial clone that lacks the needed objects is unchecked too;
+  a filtered file whose timestamp changed can count as a tracked change;
 - AI Environment Optimizer-owned configuration and launchd state.
 - aggregate allocated bytes and age buckets for a fixed catalog of AI-related
   storage locations and additional `~/.claude-*` and `~/.codex-*` profiles.
@@ -44,12 +52,16 @@ the shell-quoted absolute executable path written by the explicit `schedule`
 command. That path does not appear in the launchd plist.
 
 AI Environment Optimizer refuses to claim a nonempty Application Support directory unless
-its state manifest already proves product ownership.
+its state manifest already proves product ownership. A folder that version 0.3 or
+earlier left without a manifest is adopted only if it holds nothing but `bin`,
+`logs`, and `reports`, and a launcher or run receipt in the exact format this
+product writes proves the origin.
 
 Cleanup apply is the only mutation of third-party storage. It accepts no path,
 protects sessions, transcripts, memories, worktrees, plugin state, and VM
-bundles, and moves only catalog-allowlisted regenerable caches or bounded
-product logs. It requires a fresh preview token, stopped provider processes,
+bundles, and moves only catalog-allowlisted regenerable caches or the two
+scheduler logs this product writes. It compares real folders, not only paths, so
+a cache that links to or from protected data is refused. It requires a fresh preview token, stopped provider processes,
 and a same-filesystem move into a new private Trash folder. Its receipt omits
 original paths or filenames. AI Environment Optimizer never empties Trash and
 scheduled maintenance never invokes cleanup.

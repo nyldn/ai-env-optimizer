@@ -10,12 +10,22 @@ Thanks for helping make macOS AI coding environments easier to trust.
 4. Run:
 
 ```sh
-/usr/bin/ruby test/test_all.rb
+/usr/bin/ruby -w test/test_all.rb
 scripts/check-syntax.sh
 gitleaks git --redact --exit-code 1 .
 ```
 
-For installer or scheduler changes, also run the applicable full round trip.
+For installer, scheduler, or packaging changes, commit first, because the archive
+is built from the last commit, then also run:
+
+```sh
+scripts/build-release.sh
+test/install_test.sh
+```
+
+The install test needs a Mac where `ai-env-optimizer schedule` is not active,
+because uninstall refuses to continue while that job is loaded from elsewhere.
+
 Do not include real credentials, MCP endpoints, private workspace names, or
 machine-specific paths in fixtures.
 

@@ -122,12 +122,88 @@ class StorageSourceTest < Minitest::Test
     end
   end
 
-  def test_home_that_cannot_be_listed_does_not_break_the_catalog
+  def test_home_that_cannot_be_listed_is_reported_as_unknown
     in_tmpdir do |home|
       File.chmod(0o311, home)
-      assert catalog_for(home).sources.any?
+      measured = AIOptimizer::StorageScanner.new(
+        sources: catalog_for(home).sources, home: home, data_dir: File.join(home, "data")
+      ).scan
+      assert_equal ["home.profiles"], measured.select { |item| item.fetch("status") == "unknown" }.map { |item| item.fetch("id") }
     ensure
       File.chmod(0o700, home)
     end
+  end
+
+  def test_desktop_cache_linked_elsewhere_is_unknown_not_omitted
+    in_tmpdir do |home|
+      app = File.join(home, "Library", "Application Support", "Claude")
+      FileUtils.mkdir_p([File.join(app, "Cache.noindex"), File.join(home, "elsewhere")])
+      File.symlink(File.join(home, "elsewhere"), File.join(app, "Cache"))
+      source = catalog_for(home).sources.find { |item| item.id == "claude.app_cache_legacy" }
+      assert source.symlinked_component?(home: home, data_dir: File.join(home, "data"))
+    end
+  end
+
+  def test_external_data_directory_behind_a_user_link_is_refused
+    in_tmpdir do |dir|
+      FileUtils.mkdir_p([File.join(dir, "home"), File.join(dir, "real", "data", "logs")])
+      File.symlink(File.join(dir, "real"), File.join(dir, "linked"))
+      logs = catalog_for(File.join(dir, "home")).sources.find { |source| source.id == "product.logs" }
+
+      assert logs.symlinked_component?(home: File.join(dir, "home"), data_dir: File.join(dir, "linked", "data"))
+      refute logs.symlinked_component?(home: File.join(dir, "home"), data_dir: File.join(dir, "real", "data"))
+    end
+  end
+
+  def test_both_desktop_cache_directories_are_counted_when_both_hold_data
+    in_tmpdir do |home|
+      app = File.join(home, "Library", "Application Support", "Claude")
+      FileUtils.mkdir_p([File.join(app, "Cache"), File.join(app, "Cache.noindex")])
+
+      caches = catalog_for(home).sources.select { |source| source.id.start_with?("claude.app_cache") }
+      assert_equal %w[Cache Cache.noindex], caches.map { |source| source.components.last }.sort
+    end
+  end
+
+  def test_linked_profile_outside_home_is_unknown_not_missing
+    in_tmpdir do |dir|
+      home = File.join(dir, "home")
+      outside = File.join(dir, "outside")
+      FileUtils.mkdir_p([home, outside])
+      File.write(File.join(outside, "config.toml"), "")
+      File.symlink(outside, File.join(home, ".codex-private"))
+
+      measured = AIOptimizer::StorageScanner.new(
+        sources: catalog_for(home).sources, home: home, data_dir: File.join(home, "data")
+      ).scan
+      assert_equal "unknown", measured.find { |item| item.fetch("id") == "codex.profile_1" }.fetch("status")
+    end
+  end
+
+  def test_codex_cache_checks_every_process_name_codex_runs_under
+    in_tmpdir do |home|
+      cache = catalog_for(home).sources.find { |source| source.id == "codex.cache" }
+      assert_equal %w[ChatGPT Codex codex], cache.process_names.sort
+    end
+  end
+
+  def test_logs_inside_a_protected_folder_are_refused
+    in_tmpdir do |home|
+      assert_raises(AIOptimizer::InternalError) do
+        AIOptimizer::StorageCatalog.new(home: home, data_dir: File.join(home, ".codex", "worktrees", "state"))
+      end
+    end
+  end
+
+  def test_only_these_sources_can_ever_be_cleaned
+    eligible = AIOptimizer::StorageCatalog::DEFINITIONS.select { |definition| definition[5] }
+    assert_equal %w[claude.app_cache claude.code_cache claude.gpu_cache codex.cache product.logs], eligible.map(&:first).sort
+    assert_equal [%w[.codex cache], ["Claude", "Cache"], ["Claude", "Code Cache"], %w[Claude GPUCache], ["logs"]],
+                 eligible.map { |definition| definition[3] }.sort
+  end
+
+  def test_every_source_is_explained_in_troubleshooting
+    guide = File.read(File.expand_path("../docs/troubleshooting.md", __dir__))
+    AIOptimizer::StorageCatalog::DEFINITIONS.each { |definition| assert_includes guide, "`#{definition.first}`" }
   end
 end

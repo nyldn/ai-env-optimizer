@@ -6,14 +6,19 @@ require "time"
 
 module AIOptimizer
   class CleanupExecutor
+    # A provider can start during a long cleanup.
+    PROCESS_RECHECK_SECONDS = 1
+
     attr_reader :planner, :config, :trash_root
 
     def initialize(planner:, config:, trash_root:, clock: -> { Time.now },
-                   process_guard: nil, device_reader: nil, mover: nil)
+                   process_guard: nil, device_reader: nil, mover: nil,
+                   runner: CommandRunner.new)
       @planner = planner
       @config = config
       @trash_root = File.expand_path(trash_root)
       @clock = clock
+      @runner = runner
       @process_guard = process_guard || method(:provider_running?)
       @device_reader = device_reader || ->(path) { File.stat(path).dev }
       @mover = mover || ->(source, destination) { File.rename(source, destination) }
@@ -25,15 +30,13 @@ module AIOptimizer
         min_size_mb: min_size_mb
       )
       unless secure_equal?(plan.token, token)
-        raise UsageError, "cleanup preview expired; run --dry-run again"
+        raise InternalError, "cleanup preview expired; run --dry-run again"
       end
-      raise UsageError, "cleanup preview has no eligible files" if plan.candidates.empty?
+      raise InternalError, "nothing is eligible for cleanup" if plan.candidates.empty?
 
       validate_trash_root
       process_names = plan.candidates.flat_map { |candidate| candidate.source.process_names }.uniq.sort
-      if @process_guard.call(process_names)
-        raise InternalError, "close the affected AI application before cleanup"
-      end
+      refuse_running_provider(process_names)
       validate_devices(plan)
 
       destination = File.join(trash_root, destination_basename(token))
@@ -41,9 +44,23 @@ module AIOptimizer
         raise OwnershipError, "cleanup Trash destination already exists"
       end
 
-      claim_product_state
-      Dir.mkdir(destination, 0o700)
-      File.chmod(0o700, destination)
+      config.claim
+      begin
+        Dir.mkdir(destination, 0o700)
+        File.chmod(0o700, destination)
+      rescue Errno::EEXIST # another cleanup owns the folder and the receipt
+        raise OwnershipError, "cleanup Trash destination already exists"
+      rescue SystemCallError
+        write_receipt(receipt_for(plan, token, destination, "failed", 0, 0, []))
+        raise InternalError, "cleanup Trash folder could not be created; nothing was moved; allow your terminal to use the Trash and retry"
+      end
+      begin
+        # Proves the receipt is writable, and names the Trash folder, before any file moves.
+        write_receipt(receipt_for(plan, token, destination, "started", 0, 0, []))
+      rescue StandardError
+        Dir.rmdir(destination)
+        raise
+      end
       move_plan(plan, token, destination)
     end
 
@@ -82,17 +99,24 @@ module AIOptimizer
       "ai-env-optimizer-#{@clock.call.utc.strftime("%Y%m%dT%H%M%SZ")}-#{token[0, 12]}"
     end
 
-    def claim_product_state
-      config.save(config.load)
+    def refuse_running_provider(names)
+      @process_checked_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      return unless @process_guard.call(names)
+
+      raise InternalError, "quit #{names.join(", ")} (whichever is running) before cleanup"
     end
 
     def move_plan(plan, token, destination)
       moved_count = 0
       moved_bytes = 0
       moved_sources = []
+      process_names = plan.candidates.flat_map { |candidate| candidate.source.process_names }.uniq.sort
 
       begin
         plan.candidates.each do |candidate|
+          if Process.clock_gettime(Process::CLOCK_MONOTONIC) - @process_checked_at >= PROCESS_RECHECK_SECONDS
+            refuse_running_provider(process_names)
+          end
           validate_candidate(candidate)
           target = candidate_destination(candidate, destination)
           parent = File.dirname(target)
@@ -104,12 +128,14 @@ module AIOptimizer
           moved_bytes += candidate.allocated_bytes
           moved_sources << candidate.source.id
         end
-      rescue StandardError
+      rescue StandardError => error
         status = moved_count.positive? ? "partial" : "failed"
         write_receipt(
           receipt_for(plan, token, destination, status, moved_count, moved_bytes, moved_sources)
         )
-        raise InternalError, "cleanup move failed after #{moved_count} files"
+        # Only this product's own messages are known to be free of private paths.
+        reason = error.is_a?(Error) ? ": #{error.message}" : ""
+        raise InternalError, "cleanup move failed after #{moved_count} files#{reason}"
       end
 
       receipt = receipt_for(
@@ -120,9 +146,11 @@ module AIOptimizer
     end
 
     def validate_candidate(candidate)
+      raise OwnershipError, "cleanup candidate moved behind a symlink" if symlinked_parent?(candidate)
+
       stat = File.lstat(candidate.path)
       raise OwnershipError, "cleanup candidate became a symlink" if stat.symlink?
-      raise UsageError, "cleanup preview expired; run --dry-run again" unless stat.file?
+      raise InternalError, "cleanup preview expired; run --dry-run again" unless stat.file?
 
       current = [
         candidate.source.id,
@@ -136,10 +164,24 @@ module AIOptimizer
         (stat.mtime.to_f * 1_000_000).to_i
       ]
       unless current == candidate.identity_row
-        raise UsageError, "cleanup preview expired; run --dry-run again"
+        raise InternalError, "cleanup preview expired; run --dry-run again"
       end
     rescue SystemCallError
-      raise UsageError, "cleanup preview expired; run --dry-run again"
+      raise InternalError, "cleanup preview expired; run --dry-run again"
+    end
+
+    def symlinked_parent?(candidate)
+      locations = { home: planner.home, data_dir: planner.data_dir }
+      return true if candidate.source.symlinked_component?(**locations)
+
+      root = candidate.source.resolve(**locations)
+      parent = File.dirname(candidate.path)
+      while parent.start_with?(root + File::SEPARATOR)
+        return true if File.symlink?(parent)
+
+        parent = File.dirname(parent)
+      end
+      false
     end
 
     def candidate_destination(candidate, destination)
@@ -185,9 +227,13 @@ module AIOptimizer
     end
 
     def provider_running?(names)
-      runner = CommandRunner.new
       names.any? do |name|
-        runner.run(["/usr/bin/pgrep", "-x", name], timeout: 3).success?
+        # pgrep exits 0 for a match and 1 for none; anything else proves nothing.
+        case @runner.run(["/usr/bin/pgrep", "-x", name], timeout: 3).status
+        when 0 then true
+        when 1 then false
+        else raise InternalError, "could not verify that the affected AI application is closed"
+        end
       end
     end
   end

@@ -2,7 +2,6 @@
 
 require "fileutils"
 require "json"
-require "securerandom"
 
 module AIOptimizer
   class Config
@@ -52,15 +51,42 @@ module AIOptimizer
 
     def load
       verify_existing_ownership
-      return defaults unless File.file?(path)
+      return defaults unless StorageWalk.present?(path)
       raise OwnershipError, "refusing to read symlinked config" if File.symlink?(path)
+      raise ConfigError, "config is not a regular file" unless File.file?(path)
 
       parsed = JSON.parse(File.binread(path))
       raise ConfigError, "config root must be an object" unless parsed.is_a?(Hash)
 
-      defaults.merge(parsed)
-    rescue JSON::ParserError => error
-      raise ConfigError, "invalid config JSON: #{error.message}"
+      merged = defaults.merge(parsed)
+      unless merged["workspace_root"].is_a?(String) && merged["schedule"].is_a?(Hash)
+        raise ConfigError, "config values have the wrong type"
+      end
+      { "hour" => 23, "minute" => 59 }.each do |key, last|
+        value = merged["schedule"].fetch(key, 0)
+        raise ConfigError, "config schedule time is out of range" unless value.is_a?(Integer) && value.between?(0, last)
+      end
+      File.expand_path(merged["workspace_root"]) # raises for the home of an unknown user
+      merged
+    rescue JSON::ParserError
+      raise ConfigError, "invalid config JSON"
+    rescue ArgumentError
+      raise ConfigError, "config workspace root is not a usable path"
+    rescue SystemCallError
+      raise ConfigError, "config could not be read"
+    end
+
+    def verify_existing_ownership
+      return unless Dir.exist?(data_dir)
+      return if Dir.children(data_dir).empty?
+      return if owned?
+
+      raise OwnershipError, "AI Environment Optimizer data directory is not product-owned"
+    end
+
+    # Takes ownership of an empty or already owned data directory.
+    def claim
+      claim_directory
     end
 
     def save(config)
@@ -72,29 +98,20 @@ module AIOptimizer
       atomic_write(path, serialized, 0o600)
       write_manifest
       config
-    rescue JSON::GeneratorError, JSON::ParserError => error
-      raise ConfigError, "invalid config: #{error.message}"
+    rescue JSON::GeneratorError, JSON::ParserError
+      raise ConfigError, "invalid config"
     end
 
     def save_json(serialized)
       parsed = JSON.parse(serialized)
       save(parsed)
-    rescue JSON::ParserError => error
-      raise ConfigError, "invalid config JSON: #{error.message}"
+    rescue JSON::ParserError
+      raise ConfigError, "invalid config JSON"
     end
 
     def atomic_write(target, content, mode)
       assert_contained_target(target)
-      temporary = File.join(data_dir, ".#{File.basename(target)}.#{Process.pid}.#{SecureRandom.hex(4)}.tmp")
-      File.open(temporary, File::WRONLY | File::CREAT | File::EXCL, mode) do |file|
-        file.write(content)
-        file.flush
-        file.fsync
-      end
-      File.chmod(mode, temporary)
-      File.rename(temporary, target)
-    ensure
-      FileUtils.rm_f(temporary) if defined?(temporary) && temporary && File.exist?(temporary)
+      TemporaryFile.replace(target, content, mode)
     end
 
     private
@@ -111,11 +128,10 @@ module AIOptimizer
         raise OwnershipError, "AI Environment Optimizer data path is not a directory"
       end
       FileUtils.mkdir_p(data_dir, mode: 0o700)
-      File.chmod(0o700, data_dir)
-      entries = Dir.children(data_dir)
-      if !entries.empty? && !owned_manifest?
+      if !Dir.children(data_dir).empty? && !owned?
         raise OwnershipError, "refusing to claim a nonempty unowned data directory"
       end
+      File.chmod(0o700, data_dir)
       write_manifest unless owned_manifest?
     end
 
@@ -126,19 +142,31 @@ module AIOptimizer
       raise OwnershipError, "refusing to replace a symlink" if File.symlink?(expanded)
     end
 
-    def verify_existing_ownership
-      return unless Dir.exist?(data_dir)
-      return if Dir.children(data_dir).empty?
-      return if owned_manifest?
+    def owned?
+      owned_manifest? || owned_legacy_state?
+    end
 
-      raise OwnershipError, "AI Environment Optimizer data directory is not product-owned"
+    # Before 0.4, schedule and maintenance could run without setup, so a folder can hold
+    # only a launcher, logs, and a receipt. The launcher or receipt must prove it is ours.
+    def owned_legacy_state?
+      folders = Dir.children(data_dir) - [".DS_Store"]
+      return false unless (folders - %w[bin logs reports]).empty?
+      return false if folders.any? { |name| File.symlink?(File.join(data_dir, name)) }
+
+      bin_dir = File.join(data_dir, "bin")
+      launchers = folders.include?("bin") ? Dir.children(bin_dir) - [".DS_Store"] : []
+      return false unless launchers.all? { |name| Scheduler.launcher?(File.join(bin_dir, name)) }
+
+      launchers.any? || !Maintenance.latest_receipt(data_dir).nil?
+    rescue InternalError, OwnershipError
+      false
     end
 
     def owned_manifest?
       return false unless File.file?(manifest_path) && !File.symlink?(manifest_path)
 
-      owner = JSON.parse(File.binread(manifest_path)).fetch("owner", nil)
-      ([PRODUCT_ID] + LEGACY_PRODUCT_IDS).include?(owner)
+      manifest = JSON.parse(File.binread(manifest_path))
+      manifest.is_a?(Hash) && ([PRODUCT_ID] + LEGACY_PRODUCT_IDS).include?(manifest["owner"])
     rescue JSON::ParserError
       false
     end

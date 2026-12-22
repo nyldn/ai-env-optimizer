@@ -37,7 +37,8 @@ module AIOptimizer
     def executable_paths(name)
       seen = {}
       path.split(File::PATH_SEPARATOR).each_with_object([]) do |directory, matches|
-        next if directory.nil? || directory.empty?
+        # Relative entries mean the current folder, and a scan must not run a file from there.
+        next unless directory.start_with?("/", "~")
 
         candidate = File.expand_path(File.join(directory, name))
         next unless File.file?(candidate) && File.executable?(candidate)
@@ -64,13 +65,20 @@ module AIOptimizer
       supported_platform = @context.platform.downcase.include?("darwin")
       major = @context.macos_version.split(".").first.to_i
       supported_version = major >= 13
-      status = supported_platform && supported_version ? "pass" : "fail"
-      message = status == "pass" ? "macOS is supported" : "macOS 13 or later is required"
+      version_known = @context.macos_version.match?(/\A\d+/)
+      status = if supported_platform && !version_known
+                 "unknown"
+               else
+                 supported_platform && supported_version ? "pass" : "fail"
+               end
+      message = { "pass" => "macOS is supported", "fail" => "macOS 13 or later is required",
+                  "unknown" => "The macOS version could not be determined" }.fetch(status)
       [Finding.new(
         id: "system.macos", category: "system", status: status,
         message: message,
-        detail: "macOS #{@context.macos_version}, #{@context.architecture}",
-        remediation: status == "fail" ? "Run AI Environment Optimizer on macOS 13 or later." : nil,
+        detail: "macOS #{version_known ? @context.macos_version : "version unknown"}, #{@context.architecture}",
+        remediation: { "fail" => "Run AI Environment Optimizer on macOS 13 or later.",
+                       "unknown" => "Run /usr/bin/sw_vers in Terminal, then retry." }[status],
         required: true, affects: ["ai-env-optimizer"]
       )]
     end
@@ -86,6 +94,8 @@ module AIOptimizer
       "codex" => "Codex",
       "graphify" => "Graphify"
     }.freeze
+    # Only a version number is reported; other output could name private paths.
+    VERSION_NUMBER = /v?(\d{1,6}(?:\.\d{1,9}){1,2}(?:-(?:alpha|beta|rc|dev|nightly)(?:\.\d{1,9})?)?)/.freeze
 
     def initialize(context)
       @context = context
@@ -116,18 +126,22 @@ module AIOptimizer
       end
 
       result = @context.runner.run([paths.first, "--version"], timeout: 5)
-      version = result.success? ? result.stdout.to_s.lines.first.to_s.strip : "version unavailable"
+      checked = result.success? && !result.incomplete
+      output = checked ? result.stdout.to_s : ""
+      # Only "NAME 1.2.3" or "1.2.3 (NAME)" is a version. Any other number could be private.
+      version = output[/^#{command}(?:-cli)?(?: version)? #{VERSION_NUMBER}(?:[ \t]+\(.*\))?[ \t]*\r?$/i, 1] ||
+                output[/^#{VERSION_NUMBER} \(#{label}\)[ \t]*\r?$/i, 1] || "version unavailable"
       duplicate_note = paths.length > 1 ? "; #{paths.length} PATH matches" : ""
-      status = paths.length > 1 || !result.success? ? "warn" : "pass"
-      remediation = if !result.success?
+      status = paths.length > 1 || !checked ? "warn" : "pass"
+      remediation = if !checked
                       "Run #{command} --version in a terminal and repair the installation if it fails."
                     elsif paths.length > 1
                       "Ensure the preferred #{command} appears first; update or remove stale installations if needed."
                     end
       Finding.new(
         id: "tools.#{id_name}.present", category: "tools", status: status,
-        message: result.success? ? "#{label} is available" : "#{label} was found, but its version check failed",
-        detail: Redactor.scrub("#{version}#{duplicate_note}", home: @context.home),
+        message: checked ? "#{label} is available" : "#{label} was found, but its version check failed",
+        detail: "#{version}#{duplicate_note}",
         remediation: remediation,
         required: false, affects: [command]
       )
@@ -152,9 +166,10 @@ module AIOptimizer
       )
       if executable || launch_agent
         Finding.new(
-          id: "tools.atk.present", category: "tools", status: "pass",
-          message: "Agentation (ATK) is available",
-          detail: "Detected through local integration metadata; endpoint values were not read.",
+          id: "tools.atk.present", category: "tools", status: executable ? "pass" : "info",
+          message: executable ? "Agentation (ATK) is available" : "Agentation (ATK) launch agent is configured",
+          detail: "Detected through #{executable ? "its command, which was not run" : "a launch agent file only; it was not checked for a working installation"}; " \
+            "endpoint values were not read.",
           required: false, affects: ["agentation"]
         )
       else
@@ -172,17 +187,17 @@ module AIOptimizer
       return inspect_tool("claude-mem", "Claude-Mem") unless paths.empty?
 
       plugin_roots = [
-        File.join(@context.home, ".claude", "plugins", "cache", "*", "claude-mem"),
-        File.join(@context.home, ".codex", "plugins", "cache", "*", "claude-mem")
+        File.join(@context.home, ".claude", "plugins", "cache", "*", "claude-mem", "*", "*"),
+        File.join(@context.home, ".codex", "plugins", "cache", "*", "claude-mem", "*", "*")
       ]
       installed = plugin_roots.any? do |pattern|
-        Dir.glob(pattern).any? { |candidate| File.directory?(candidate) }
+        Dir.glob(pattern).any?
       end
       if installed
         Finding.new(
           id: "tools.claude_mem.present", category: "tools", status: "pass",
           message: "Claude-Mem is available",
-          detail: "Detected as a local plugin installation.",
+          detail: "Detected as a local plugin installation; it was not run.",
           required: false, affects: ["claude-mem"]
         )
       else
@@ -202,10 +217,8 @@ module AIOptimizer
     end
 
     def call
-      claude_count, claude_error, claude_scopes = claude_server_count
-      codex_count, codex_error = codex_server_count
-      [mcp_finding("claude", "Claude Code", claude_count, claude_error, claude_scopes),
-       mcp_finding("codex", "Codex", codex_count, codex_error)]
+      [mcp_finding("claude", "Claude Code") { claude_servers },
+       mcp_finding("codex", "Codex") { codex_servers }]
     end
 
     def required?
@@ -214,67 +227,101 @@ module AIOptimizer
 
     private
 
-    def claude_server_count
+    # Each reader returns a count, a description, and a limitation or nil.
+    def claude_servers
+      @reading = "~/.claude/settings.json"
+      settings = server_count(read_claude_json(File.join(@context.home, ".claude", "settings.json")))
+      @reading = "~/.claude.json"
       state = read_claude_json(File.join(@context.home, ".claude.json"))
-      settings = read_claude_json(File.join(@context.home, ".claude", "settings.json"))
-      projects = state["projects"].is_a?(Hash) ? state["projects"].values : []
-      project_counts = projects.map { |project| server_count(project) }.select(&:positive?)
-      user = server_count(state)
-      project = project_counts.sum
-      in_settings = server_count(settings)
-      noun = project_counts.length == 1 ? "project" : "projects"
-      scopes = "#{user} user, #{project} across #{project_counts.length} #{noun}, #{in_settings} in settings.json"
-      [user + project + in_settings, nil, scopes]
-    rescue JSON::ParserError, ConfigError => error
-      [0, error.class.name]
+      projects = state.fetch("projects", {})
+      raise ConfigError, "invalid project list" unless projects.is_a?(Hash)
+
+      local = projects.values.compact.map { |project| server_count(project) }.select(&:positive?)
+      shared, unreadable = shared_project_servers(projects.keys)
+      counts = [server_count(state), local.sum, shared, settings]
+      scopes = "#{counts[0]} user, #{counts[1]} local across #{plural(local.length, "project")}, " \
+        "#{counts[2]} in distinct project .mcp.json files, #{counts[3]} in settings.json; a name used in several scopes is counted in each"
+      limitation = "#{plural(unreadable, "project .mcp.json file")} could not be read" if unreadable.positive?
+      [counts.sum, " (#{scopes})", limitation]
+    end
+
+    # Claude Code records every project it has opened, so no directory is searched.
+    def shared_project_servers(projects)
+      seen = {}
+      unreadable = 0
+      counts = projects.map do |project|
+        path = File.join(project, ".mcp.json")
+        next 0 unless StorageWalk.present?(path)
+
+        stat = File.stat(path)
+        next 0 if seen[[stat.dev, stat.ino]]
+
+        seen[[stat.dev, stat.ino]] = true
+        server_count(read_claude_json(path))
+      rescue JSON::ParserError, ConfigError, SystemCallError
+        unreadable += 1
+        0
+      end
+      [counts.sum, unreadable]
+    end
+
+    # Follows a link as the provider does; a broken one is an error, not an empty file.
+    def read_config(path)
+      return nil unless StorageWalk.present?(path)
+      raise ConfigError, "configuration is not a regular file" unless File.stat(path).file?
+
+      File.read(path, encoding: "BOM|UTF-8")
     end
 
     def read_claude_json(path)
-      return {} unless File.file?(path)
-      raise ConfigError, "symlinked Claude configuration" if File.symlink?(path)
+      text = read_config(path)
+      return {} if text.nil?
 
-      parsed = JSON.parse(File.binread(path))
+      parsed = JSON.parse(text)
       raise ConfigError, "Claude configuration root must be an object" unless parsed.is_a?(Hash)
 
       parsed
     end
 
     def server_count(value)
-      value.is_a?(Hash) && value["mcpServers"].is_a?(Hash) ? value["mcpServers"].length : 0
+      raise ConfigError, "invalid MCP server definitions" unless value.is_a?(Hash)
+
+      servers = value.fetch("mcpServers", {})
+      unless servers.is_a?(Hash) && servers.values.all? { |server| server.is_a?(Hash) }
+        raise ConfigError, "invalid MCP server definitions"
+      end
+
+      servers.length
     end
 
-    def codex_server_count
-      path = File.join(@context.home, ".codex", "config.toml")
-      return [0, nil] unless File.file?(path)
-      raise ConfigError, "symlinked Codex configuration" if File.symlink?(path)
-
-      # shortcut: counts [mcp_servers.NAME] tables only, use a TOML parser if inline servers need counting.
-      names = File.foreach(path, encoding: "UTF-8").map do |line|
-        line[/^\s*\[mcp_servers\.("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)[.\]]/, 1]
-      end
-      [names.compact.map { |name| name.delete("\"'") }.uniq.length, nil]
-    rescue ArgumentError, ConfigError => error
-      [0, error.class.name]
+    def codex_servers
+      @reading = "~/.codex/config.toml"
+      text = read_config(File.join(@context.home, ".codex", "config.toml"))
+      [text ? CodexConfig.mcp_servers(text) : 0, "", nil]
     end
 
-    def mcp_finding(id_name, label, count, error, scopes = nil)
-      if error
-        Finding.new(
-          id: "mcp.#{id_name}.parse", category: "mcp", status: "warn",
-          message: "#{label} MCP configuration could not be parsed",
-          detail: "Configuration is present but invalid or unsafe to follow.",
-          remediation: "Validate the #{label} configuration with its native doctor.",
-          required: false, affects: [id_name]
-        )
-      else
-        noun = count == 1 ? "server" : "servers"
-        Finding.new(
-          id: "mcp.#{id_name}.configured", category: "mcp", status: "info",
-          message: "#{label} MCP inventory inspected",
-          detail: "#{count} configured #{noun}#{" (#{scopes})" if scopes}; endpoint values were not read into the report.",
-          required: false, affects: [id_name]
-        )
-      end
+    def plural(count, noun)
+      "#{count} #{noun}#{"s" unless count == 1}"
+    end
+
+    def mcp_finding(id_name, label)
+      count, scopes, limitation = yield
+      Finding.new(
+        id: "mcp.#{id_name}.configured", category: "mcp", status: limitation ? "warn" : "info",
+        message: "#{label} MCP inventory inspected",
+        detail: "#{plural(count, "configured server")}#{scopes}#{"; #{limitation}" if limitation}. " \
+          "Plugin, managed, and remote connector servers, and files outside the default locations, are not counted. Endpoint values were not read into the report.",
+        remediation: limitation ? "Validate the #{label} MCP configuration; the count above is incomplete." : nil,
+        required: false, affects: [id_name]
+      )
+    rescue JSON::ParserError, ConfigError, ArgumentError, SystemCallError
+      Finding.new(
+        id: "mcp.#{id_name}.parse", category: "mcp", status: "warn",
+        message: "#{label} MCP configuration could not be parsed",
+        detail: "#{@reading} is present but invalid, unreadable, or a link to a missing file.",
+        remediation: "Check that the file, or the file it links to, exists and is readable; then validate it with the #{label} native doctor.",
+        required: false, affects: [id_name]
+      )
     end
   end
 
@@ -290,29 +337,45 @@ module AIOptimizer
         File.join(@context.home, ".agents", "skills")
       ]
       files = []
-      invalid = 0
+      states = Hash.new(0)
       unavailable_links = 0
-      roots.each do |root|
-        next unless Dir.exist?(root)
+      roots.each do |tool_root|
+        # Codex keeps its bundled skills one level down, in .system.
+        [tool_root, File.join(tool_root, ".system")].each do |root|
+          next unless StorageWalk.present?(root)
 
-        Dir.children(root).sort.each do |name|
-          candidate = File.join(root, name)
-          if unavailable_link?(candidate)
-            unavailable_links += 1
-            next
+          Dir.children(root).sort.each do |name|
+            next if name == ".system"
+
+            candidate = File.join(root, name)
+            if unavailable_link?(candidate)
+              unavailable_links += 1
+              next
+            end
+            skill_file = File.join(candidate, "SKILL.md")
+            next unless File.directory?(candidate) && StorageWalk.present?(skill_file)
+
+            files << [tool_root, skill_file, root == tool_root]
+            states[frontmatter_state(skill_file, tool_root)] += 1
+          rescue SystemCallError
+            states[:unreadable] += 1
           end
-
-          skill_file = File.join(candidate, "SKILL.md")
-          next unless File.file?(skill_file)
-
-          files << skill_file
-          invalid += 1 unless valid_frontmatter?(skill_file)
+        rescue SystemCallError
+          states[:unreadable] += 1 # one broken root must not hide the others
+          break
         end
       end
-      shared = files.group_by { |file| File.basename(File.dirname(file)) }.values.select { |matches| matches.length > 1 }
-      linked, copied = shared.partition { |matches| matches.map { |file| File.realpath(file) }.uniq.length == 1 }
-      divergent = copied.count { |matches| matches.map { |file| content_digest(file) }.compact.uniq.length > 1 }
-      status = if invalid.positive?
+      # Bundled skills are not the user's to change, so they are not compared.
+      shared = files.select(&:last).group_by { |_root, file| File.basename(File.dirname(file)) }.values
+                    .select { |matches| matches.map(&:first).uniq.length > 1 }
+                    .map { |matches| matches.map { |match| match[1] } }
+      linked, copied = shared.partition { |matches| matches.map { |file| file_identity(file) }.uniq.length == 1 }
+      digests = copied.map { |matches| matches.map { |file| content_digest(file) } }
+      # Two readable copies that differ are a proven difference, whatever a third one holds.
+      divergent = digests.count { |copies| copies.compact.uniq.length > 1 }
+      uncompared = digests.count { |copies| copies.include?(nil) && copies.compact.uniq.length <= 1 }
+      invalid, unreadable = states.values_at(:invalid, :unreadable)
+      status = if (invalid + unreadable).positive?
                  "warn"
                elsif shared.any?
                  "info"
@@ -323,9 +386,14 @@ module AIOptimizer
         id: "skills.inventory", category: "skills", status: status,
         message: "Skill inventory inspected",
         detail: "#{files.length} skills, #{shared.length} names shared across tool roots " \
-          "(#{linked.length} linked to one file, #{copied.length - divergent} with matching SKILL.md, " \
-          "#{divergent} with different SKILL.md), #{invalid} invalid frontmatter files",
-        remediation: invalid.positive? ? "Fix invalid SKILL.md frontmatter before using those skills." : nil,
+          "(#{linked.length} linked to one file, #{digests.length - divergent - uncompared} with matching SKILL.md, " \
+          "#{divergent} with different SKILL.md, #{uncompared} not comparable), #{invalid} invalid frontmatter files, #{unreadable} unreadable files or folders. " \
+          "A linked skill counts in each folder; plugin and project skills are not counted.",
+        remediation: if invalid.positive?
+                       "Fix invalid SKILL.md frontmatter before using those skills."
+                     elsif unreadable.positive?
+                       "Repair broken links and restore read permission in the skill folders."
+                     end,
         required: false, affects: ["claude", "codex"]
       )]
       if divergent.positive?
@@ -366,23 +434,42 @@ module AIOptimizer
       true
     end
 
+    # A file deleted during the check keeps its own path and is then not comparable.
+    def file_identity(path)
+      stat = File.stat(path)
+      [stat.dev, stat.ino]
+    rescue SystemCallError
+      path
+    end
+
+    # Opening anything but a regular file, such as a named pipe, could wait forever.
     def content_digest(path)
+      return nil unless File.file?(path)
+
       Digest::SHA256.file(path).hexdigest
     rescue SystemCallError
       nil
     end
 
-    def valid_frontmatter?(path)
-      content = File.binread(path, 16_384)
-      return false unless content.start_with?("---\n")
+    def frontmatter_state(path, tool_root)
+      return :unreadable unless File.file?(path)
 
-      closing = content.index("\n---\n", 4)
-      return false unless closing
+      content = File.binread(path, 16_384).to_s.delete_prefix("\xEF\xBB\xBF".b).gsub("\r\n", "\n")
+      claude = File.basename(File.dirname(tool_root)) == ".claude"
+      # Claude Code needs no header: it falls back to the folder name and the first paragraph.
+      return claude && content.match?(/\S/) ? :valid : :invalid unless content.start_with?("---\n")
+
+      closing = content.index(/\n---[ \t]*(?:\n|\z)/, 3)
+      return :invalid unless closing
 
       header = content[4...closing]
-      header.match?(/^name:\s*\S+/) && header.match?(/^description:\s*\S+/)
-    rescue Errno::EACCES, Errno::ENOENT
-      false
+      required = %w[name description]
+      required = required.select { |key| header.match?(/^(["']?)#{key}\1:/) } if claude
+      empty = /(?:""|''|~|null|\[.*\]|\{.*\})[ \t]*(?:#|$)/i
+      valid = required.all? { |key| header.match?(/^(["']?)#{key}\1:(?:[ \t]*|[ \t]*\n[ \t]+)(?!#{empty})[^\s#]/) }
+      valid ? :valid : :invalid
+    rescue SystemCallError
+      :unreadable
     end
   end
 
@@ -393,7 +480,7 @@ module AIOptimizer
 
     def call
       config = Config.new(data_dir: @context.data_dir, default_workspace_root: @context.workspace_root)
-      if File.file?(config.path)
+      if StorageWalk.present?(config.path)
         config.load
         [Finding.new(
           id: "product.config", category: "product", status: "pass",
@@ -408,7 +495,7 @@ module AIOptimizer
           required: false, affects: ["ai-env-optimizer"]
         )]
       end
-    rescue ConfigError, OwnershipError
+    rescue ConfigError, OwnershipError, SystemCallError
       [Finding.new(
         id: "product.config", category: "product", status: "fail",
         message: "AI Environment Optimizer configuration is invalid",
@@ -423,12 +510,23 @@ module AIOptimizer
   end
 
   class WorkspaceCheck
+    # A scan must not rewrite an index, start a monitor hook, or follow a caller's repository.
+    GIT_STATUS_PREFIX = ["/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false"].freeze
+    # Git would run a submodule's own hooks and filters, so only its commit is compared.
+    GIT_STATUS = ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty"].freeze
+    # Git can also be configured to write trace files, and a partial clone fetches missing
+    # objects. GIT_ALLOW_PROTOCOL also stops that in versions without GIT_NO_LAZY_FETCH.
+    GIT_ISOLATION = {
+      "GIT_TRACE2" => "0", "GIT_TRACE2_EVENT" => "0", "GIT_TRACE2_PERF" => "0",
+      "GIT_NO_LAZY_FETCH" => "1", "GIT_ALLOW_PROTOCOL" => "none"
+    }.freeze
+
     def initialize(context)
       @context = context
     end
 
     def call
-      unless Dir.exist?(@context.workspace_root)
+      unless StorageWalk.present?(@context.workspace_root)
         return [Finding.new(
           id: "workspaces.inventory", category: "workspaces", status: "warn",
           message: "Workspace root does not exist",
@@ -436,39 +534,92 @@ module AIOptimizer
         )]
       end
 
+      unopened = 0
       repos = Dir.children(@context.workspace_root).sort.each_with_object([]) do |entry, matches|
         candidate = File.join(@context.workspace_root, entry)
         next unless File.directory?(candidate)
-        next unless File.exist?(File.join(candidate, ".git"))
+        next unless StorageWalk.present?(File.join(candidate, ".git"))
 
         matches << candidate
+      rescue SystemCallError
+        unopened += 1
       end
       instructions = repos.count do |repo|
-        File.file?(File.join(repo, "AGENTS.md")) || File.file?(File.join(repo, "CLAUDE.md"))
+        ["AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"].any? { |name| File.file?(File.join(repo, name)) }
       end
-      results = repos.map do |repo|
-        @context.runner.run(["/usr/bin/git", "-C", repo, "status", "--porcelain", "--untracked-files=no"], timeout: 8)
-      end
-      checked, unchecked = results.partition(&:success?)
+      results = repos.map { |repo| git_status(repo) }
+      # Any output proves a change, so only an empty result has to be complete.
+      checked = results.select { |result| result && result.success? && (!result.incomplete || !result.stdout.to_s.empty?) }
+      unchecked = results.length - checked.length
       dirty = checked.count { |result| !result.stdout.to_s.empty? }
       noun = repos.length == 1 ? "workspace" : "workspaces"
       [Finding.new(
-        id: "workspaces.inventory", category: "workspaces", status: unchecked.empty? ? "info" : "warn",
+        id: "workspaces.inventory", category: "workspaces", status: unchecked.zero? && unopened.zero? ? "info" : "warn",
         message: "Workspace inventory inspected",
         detail: "#{repos.length} Git #{noun}; #{instructions} with agent instructions; #{dirty} with tracked changes" \
-          "#{"; #{unchecked.length} could not be checked" if unchecked.any?}",
-        remediation: unchecked.empty? ? nil : "Run git status in each workspace to find the ones that fail or take over 8 seconds.",
+          "#{"; #{unchecked} could not be checked" if unchecked.positive?}" \
+          "#{"; #{unopened} folders could not be opened" if unopened.positive?}",
+        remediation: if unchecked.positive?
+                       "Run git status in each workspace to find the ones that fail or take over 8 seconds. " \
+                         "A workspace also stays unchecked when a configured content filter cannot be turned off."
+                     elsif unopened.positive?
+                       "Restore access to the folders your user cannot open, or choose another --workspace-root."
+                     elsif repos.empty?
+                       "Only folders directly in the workspace root are checked. Pass --workspace-root PATH if your repositories are elsewhere."
+                     end,
         required: false, affects: ["workspaces"]
       )]
-    rescue Errno::EACCES
+    rescue SystemCallError
       [Finding.new(
         id: "workspaces.inventory", category: "workspaces", status: "unknown",
-        message: "Workspace root is not readable", required: false
+        message: "Workspace root is not readable",
+        remediation: "Grant your terminal access to that folder in System Settings > Privacy & Security, " \
+          "or choose another --workspace-root.",
+        required: false
       )]
     end
 
     def required?
       false
+    end
+
+    private
+
+    # Drops every Git setting of the calling shell, which could redirect or trace the command.
+    # An invalid .git folder must not make Git report the repository above it.
+    def git_environment(repo)
+      parent = begin
+        File.dirname(File.realpath(repo))
+      rescue SystemCallError
+        File.dirname(repo) # it was removed during the scan, so git itself will fail
+      end
+      ENV.keys.grep(/\AGIT_/).map { |name| [name, nil] }.to_h
+         .merge(GIT_ISOLATION, "GIT_CEILING_DIRECTORIES" => parent)
+    end
+
+    # Returns nil, so the workspace counts as unchecked, unless every filter can be turned off.
+    def git_status(repo)
+      names = filter_names(repo)
+      return nil unless names
+
+      disabled = names.flat_map do |name|
+        ["-c", "filter.#{name}.clean=", "-c", "filter.#{name}.process=", "-c", "filter.#{name}.required=false"]
+      end
+      @context.runner.run(GIT_STATUS_PREFIX + disabled + ["-C", repo] + GIT_STATUS, timeout: 8, env: git_environment(repo))
+    end
+
+    # Content filters such as Git LFS store objects when git status runs them.
+    def filter_names(repo)
+      result = @context.runner.run(
+        ["/usr/bin/git", "-C", repo, "config", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|process)$"],
+        timeout: 8, env: git_environment(repo)
+      )
+      return [] if result.status == 1 # no filter is configured
+      # Output at the redaction limit may be cut short.
+      return nil if !result.success? || result.incomplete || result.stdout.length >= Redactor::MAX_DETAIL_CHARACTERS
+
+      names = result.stdout.each_line.map { |line| line.chomp[/\Afilter\.([\w.-]+)\.(?:clean|process)\z/, 1] }
+      names.include?(nil) ? nil : names.uniq
     end
   end
 end

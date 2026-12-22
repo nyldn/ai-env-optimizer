@@ -27,6 +27,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the secret scan reads the whole history
       - name: Test with macOS system Ruby
         run: /usr/bin/ruby -w test/test_all.rb
       - name: Check Ruby and shell syntax
