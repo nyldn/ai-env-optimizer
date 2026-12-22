@@ -335,7 +335,7 @@ class DiskCleanupTest < Minitest::Test
 
   def test_files_behind_links_in_other_protected_folders_are_left_alone
     with_home do |home|
-      paths = [%w[.gemini oauth_creds.json], %w[Library LaunchAgents job.plist], %w[.claude.json]].map do |parts|
+      paths = [%w[.gemini oauth_creds.json], %w[.gemini antigravity-cli deep notes.md], %w[Library LaunchAgents job.plist], %w[.claude.json]].map do |parts|
         real = File.join(home, "Library", "Caches", "real-#{parts.last}")
         File.write(real, "x")
         FileUtils.mkdir_p(File.join(home, *parts[0...-1]))

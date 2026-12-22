@@ -38,6 +38,9 @@ module AIOptimizer
       (deny file-read* (subpath (param "TRASH")))
     PROFILE
 
+    UNSEARCHED = "a folder in ~/.claude, ~/.codex, ~/.claude-mem, ~/.gemini, ~/Library/LaunchAgents, or the Claude app's data " \
+      "could not be read, so what it protects is unknown; repair its permissions, then retry"
+
     Item = Struct.new(:path, :section, :bytes, :dev, :ino)
     # Another run holds the lock, which is no fault.
     class Busy < InternalError; end
@@ -222,8 +225,7 @@ module AIOptimizer
       protected_paths = sources.reject(&:cleanup_eligible?).map { |source| source.resolve(home: @home, data_dir: @data_dir) }
       protected_paths += [@data_dir, trash, File.dirname(File.join(@home, *MOLE_LIST)), File.expand_path("../..", __dir__)]
       protected_paths += [".claude.json", ".gemini", "Library/LaunchAgents"].flat_map do |name|
-        path = File.join(@home, name)
-        File.directory?(path) ? [path] + Dir.children(path).map { |child| File.join(path, child) } : [path]
+        links_in(File.join(@home, name))
       end
       protected_paths |= protected_paths.select { |path| File.exist?(path) }.map { |path| File.realpath(path) }
       # Compared by identity, because names can differ in letter case on a Mac volume.
@@ -247,10 +249,20 @@ module AIOptimizer
       end
     end
 
+    # The location itself and every link in it, at any depth.
+    def links_in(path)
+      found = [path]
+      root = File.exist?(path) ? File.realpath(path) : path
+      StorageWalk.each(root) { |entry, stat| found << entry if stat.symlink? }
+      found
+    rescue SystemCallError
+      raise InternalError, UNSEARCHED
+    end
+
     def protected_links(sources)
       CleanupPlanner.new(sources: sources, home: @home, data_dir: @data_dir).protected_links
     rescue OwnershipError
-      raise InternalError, "a folder in ~/.claude, ~/.codex, ~/.claude-mem, or the Claude app's data could not be read, so what it protects is unknown; repair its permissions, then retry"
+      raise InternalError, UNSEARCHED
     end
 
     def ancestors(path)
