@@ -10,13 +10,15 @@ module AIOptimizer
       AI Environment Optimizer keeps a macOS Claude Code and Codex environment understandable.
 
       Usage:
-        ai-env-optimizer setup [--workspace-root PATH] [--schedule]
+        ai-env-optimizer setup [--workspace-root PATH] [--schedule] [--[no-]unattended] [--[no-]weekly-disk-preview]
         ai-env-optimizer doctor [--json] [--strict]
         ai-env-optimizer scan [--json] [--strict] [--workspace-root PATH]
         ai-env-optimizer agent-context [--json] [--strict] [--workspace-root PATH]
         ai-env-optimizer storage [--json] [--strict]
         ai-env-optimizer storage cleanup [--dry-run] [--older-than DAYS] [--min-size MB] [--json]
         ai-env-optimizer storage cleanup --apply TOKEN [--older-than DAYS] [--min-size MB] [--json]
+        ai-env-optimizer disk [--json]
+        ai-env-optimizer disk --apply TOKEN [--json]
         ai-env-optimizer report [--json]
         ai-env-optimizer schedule [--hour H] [--minute M] [--force-outside-window]
         ai-env-optimizer schedule status
@@ -77,6 +79,8 @@ module AIOptimizer
         run_agent_context(args)
       when "storage"
         run_storage(args)
+      when "disk"
+        run_disk(args)
       when "setup"
         run_setup(args)
       when "schedule"
@@ -118,6 +122,8 @@ module AIOptimizer
       parser = OptionParser.new do |opts|
         opts.on("--workspace-root PATH") { |path| options[:workspace_root] = path }
         opts.on("--schedule") { options[:schedule] = true }
+        opts.on("--[no-]unattended") { |value| options["unattended"] = value }
+        opts.on("--[no-]weekly-disk-preview") { |value| options["weekly_disk_preview"] = value }
       end
       parser.parse!(args)
       require_no_args(args)
@@ -131,6 +137,7 @@ module AIOptimizer
       raise UsageError, "workspace root must be an existing directory; choose one with --workspace-root" unless Dir.exist?(workspace_root)
 
       values = saved.merge("workspace_root" => workspace_root)
+                    .merge(options.select { |key, _value| key.is_a?(String) })
       @stdout.puts("AI Environment Optimizer will create:")
       # Only the standard location is shown; chosen paths can contain private names.
       standard = config.data_dir == Config.default_data_dir(home_dir)
@@ -244,6 +251,49 @@ module AIOptimizer
       0
     end
 
+    def run_disk(args)
+      options = { json: false, apply_token: nil }
+      OptionParser.new do |opts|
+        opts.on("--json") { options[:json] = true }
+        opts.on("--apply TOKEN") { |value| options[:apply_token] = value }
+      end.parse!(args)
+      require_no_args(args)
+      token = options[:apply_token]
+      raise UsageError, "disk token must be 64 lowercase hexadecimal characters" if token && !token.match?(/\A[0-9a-f]{64}\z/)
+
+      cleanup = build_disk_cleanup(@env["PATH"].to_s)
+      result = token ? cleanup.apply(token) : cleanup.preview
+      return @stdout.puts(JSON.generate(result)) || 0 if options[:json]
+
+      if token
+        @stdout.puts("Moved #{items(result.fetch("moved_items"))}, about #{gigabytes(result.fetch("moved_bytes"))}, to Trash/#{result.fetch("trash_folder")}.")
+        @stdout.puts("Left in place: #{result.fetch("skipped_items")}. The space is free once you empty the Trash.")
+        return 0
+      end
+      @stdout.puts("Disk preview: about #{gigabytes(result.fetch("reclaimable_bytes"))} in #{items(result.fetch("items"))}. Nothing was changed.")
+      result.fetch("sections").each do |section|
+        @stdout.puts("  #{section.fetch("name")}: #{items(section.fetch("items"))}, about #{gigabytes(section.fetch("bytes"))}")
+      end
+      return 0 if result.fetch("items").zero?
+
+      @stdout.puts("Read the full list first: ~/.config/mole/clean-list.txt")
+      @stdout.puts("Move exactly these items to the Trash within an hour: ai-env-optimizer disk --apply #{result.fetch("token")}")
+      0
+    end
+
+    def items(count)
+      "#{count} #{count == 1 ? "item" : "items"}"
+    end
+
+    def gigabytes(bytes)
+      format("%.1f GB", bytes / 1_000_000_000.0)
+    end
+
+    def build_disk_cleanup(path)
+      context = build_context(nil, path: path)
+      DiskCleanup.new(home: home_dir, data_dir: data_dir, runner: context.runner, executable: context.executable_paths("mole").first)
+    end
+
     def run_agent_context(args)
       options = { json: false, strict: false, workspace_root: nil }
       parser = OptionParser.new do |opts|
@@ -344,6 +394,10 @@ module AIOptimizer
         if (storage = (completed || payload)["storage"])
           @stdout.puts("Storage: #{storage.fetch("status")}, #{storage.fetch("unknown_sources", 0)} unknown locations")
         end
+        if (disk = (completed || payload)["disk"])
+          size = disk.key?("reclaimable_bytes") ? "about #{gigabytes(disk["reclaimable_bytes"])} can go; review it with ai-env-optimizer disk" : "could not complete"
+          @stdout.puts("Disk preview on #{disk.fetch("checked_at")[0, 10]}: #{size}")
+        end
         print_problems(completed || payload)
       end
       payload.fetch("exit_code")
@@ -380,9 +434,17 @@ module AIOptimizer
 
     def run_maintenance
       config.claim
+      values = begin
+        config.load
+      rescue ConfigError
+        config.defaults
+      end
+      # Without a saved or usual workspace root, launchd's own folder would be scanned instead.
+      engine = StorageWalk.present?(config.path) || Dir.exist?(File.join(home_dir, "git")) ? Scanner : Doctor
       maintenance = Maintenance.new(
         data_dir: data_dir,
-        doctor: -> { Scanner.new(build_context(nil, path: maintenance_path)).run },
+        doctor: -> { engine.new(build_context(nil, path: maintenance_path)).run },
+        disk: (-> { build_disk_cleanup(maintenance_path).preview } if values["weekly_disk_preview"] == true),
         storage: -> { build_storage_report },
         warning_bytes: config.storage_warning_bytes,
         notifier: method(:send_notification)
@@ -415,7 +477,9 @@ module AIOptimizer
         platform: RbConfig::CONFIG.fetch("host_os", ""),
         architecture: architecture_result.success? ? architecture_result.stdout.strip : "unknown",
         macos_version: version_result.success? ? version_result.stdout.strip : "",
-        application_roots: ["/Applications", File.join(home_dir, "Applications")]
+        application_roots: ["/Applications", File.join(home_dir, "Applications")],
+        environment_names: @env.to_h.reject { |_name, value| value.to_s.empty? }.keys,
+        unattended: values["unattended"] == true
       )
     end
 

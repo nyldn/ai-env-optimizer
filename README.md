@@ -39,13 +39,13 @@ launchd only if you add `--schedule`.
 - Opt-in evening diagnostics through one product-owned user launch agent.
 - No telemetry and no autonomous code repair.
 
-Version 0.5.0 compares each evening run with the previous one and notifies you only
-about new or worsened problems. See the [changelog](CHANGELOG.md).
+Version 0.6.0 adds a disk cleanup that waits for your approval, and checks for a Mac
+that runs AI jobs without anybody at it. See the [changelog](CHANGELOG.md).
 
 Example:
 
 ```text
-AI Environment Optimizer 0.5.0
+AI Environment Optimizer 0.6.0
 
 [PASS] system.macos - macOS is supported
 [PASS] tools.claude.present - Claude Code is available
@@ -62,7 +62,8 @@ managed policy, or remote connectors are not counted, nor are a project's
 `.codex/config.toml` or locations set with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
 A project file that several projects share is counted once.
 
-Optional tools warn; they do not make the environment fail. A required product
+A missing optional tool is information, and other problems with it are warnings; neither
+makes the environment fail. A required product
 or platform failure exits 1. Use `--strict` when warnings should also fail
 automation. Usage errors exit 2. Exit 3 means the command could not complete,
 which includes a cleanup refused because its preview expired or the affected
@@ -71,13 +72,15 @@ application is open. `report` exits with the code of the recorded run.
 ## Commands
 
 ```text
-ai-env-optimizer setup [--workspace-root PATH] [--schedule]
+ai-env-optimizer setup [--workspace-root PATH] [--schedule] [--[no-]unattended] [--[no-]weekly-disk-preview]
 ai-env-optimizer doctor [--json] [--strict]
 ai-env-optimizer scan [--json] [--strict] [--workspace-root PATH]
 ai-env-optimizer agent-context [--json] [--strict] [--workspace-root PATH]
 ai-env-optimizer storage [--json] [--strict]
 ai-env-optimizer storage cleanup [--dry-run] [--older-than DAYS] [--min-size MB] [--json]
 ai-env-optimizer storage cleanup --apply TOKEN [--older-than DAYS] [--min-size MB] [--json]
+ai-env-optimizer disk [--json]
+ai-env-optimizer disk --apply TOKEN [--json]
 ai-env-optimizer report [--json]
 ai-env-optimizer schedule [--hour H] [--minute M] [--force-outside-window]
 ai-env-optimizer schedule status
@@ -174,6 +177,58 @@ Eligible files are moved, not copied or deleted, into one private dated folder i
 `~/.Trash`, so they remain recoverable until the user empties Trash. The tool never
 empties Trash and has no unattended cleanup mode.
 
+## Disk cleanup for the whole Mac
+
+`storage` covers AI tools only. For everything else, `disk` uses
+[Mole](https://github.com/tw93/Mole) 1.77.0 or later. The Homebrew formula installs it on
+Apple Silicon; elsewhere, run `brew install mole`.
+
+```sh
+ai-env-optimizer disk
+ai-env-optimizer disk --apply TOKEN
+```
+
+The first command takes about a minute. It runs Mole's preview in a macOS sandbox without
+network access, where it can write only to Mole's own settings and log folders and to
+temporary folders. It then prints totals, a token, and where to read the full list. Read
+that list: Mole decides what is on it, and it can include caches and build files inside
+your projects.
+
+The second command moves exactly the items on that list to one dated folder in
+`~/.Trash`, where each keeps its place relative to your home folder. The token expires after
+an hour, or when another preview replaces the list. Links, items outside your home folder or on another
+volume, and everything under `~/.claude`, `~/.codex`, `~/.claude-mem`, and additional
+profiles are left in place. Mole's own cleanup command, which deletes for good and empties
+the Trash, is never run. The space is free once you empty the Trash.
+
+Quit apps you want to be sure about first: an app that is running can miss a cache that
+is moved away.
+
+## A Mac that runs without anybody at it
+
+```sh
+ai-env-optimizer setup --unattended --weekly-disk-preview
+```
+
+`--unattended` makes `host.restart` warn when the Mac sleeps on AC power, stays off after a
+power failure, or restarts by itself for macOS updates. It changes no setting. FileVault
+and automatic login are reported but never warned about, because turning FileVault off to
+avoid a manual unlock is your decision. `--weekly-disk-preview` adds the disk preview to one
+evening run a week and reports `disk.reclaimable` when about 5 GB or more can go. Nothing is
+moved until you run `disk` and approve its list. Use `--no-unattended` and
+`--no-weekly-disk-preview` to turn them off.
+
+Three more checks run on every Mac:
+
+- `billing.api_keys` warns when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or
+  `CODEX_API_KEY` is set where it replaces your subscription login. It looks at the
+  current environment, launch agents, and Claude Code and Antigravity settings, not at
+  shell profiles or scripts.
+- `host.background_jobs` warns when a job in `~/Library/LaunchAgents` ended with an error
+  and is not running.
+- `host.credential_files` warns when another account can read a Claude, Codex, or Gemini
+  login file.
+
 ## Evening maintenance
 
 Scheduling is opt-in:
@@ -252,6 +307,7 @@ ai-env-optimizer unschedule
 ## Privacy and mutation boundary
 
 `doctor`, `scan`, `agent-context`, `storage`, and storage cleanup preview are read-only.
+`disk` changes nothing either, except that Mole writes its list and its own log.
 The first three run `--version` for the AI tools on PATH, and `scan` and `agent-context`
 also run `git status`. Reports contain status identifiers, counts, tool versions, and
 remediation. They do not contain environment values, command arguments, MCP endpoints,
@@ -265,10 +321,12 @@ The only mutating commands are:
   existing configuration;
 - `storage cleanup --apply TOKEN`, which moves only verified allowlisted cache
   candidates to a private folder in the current user's Trash and writes an
-  aggregate owner-only receipt.
+  aggregate owner-only receipt;
+- `disk --apply TOKEN`, which moves only the items of the previewed list to a private
+  folder in the current user's Trash.
 
-Graphify, Claude-Mem, and ATK are useful optional companions. AI Environment Optimizer
-detects them but does not install, configure, update, or remove them.
+Graphify, Claude-Mem, ATK, and Mole are useful optional companions. AI Environment Optimizer
+detects them but does not configure, update, or remove them.
 
 See [Privacy](docs/privacy.md) and [Architecture](docs/architecture.md).
 
@@ -280,7 +338,7 @@ The direct path verifies the installer before it runs, then the installer
 verifies the release archive before changing live paths:
 
 ```sh
-VERSION=0.5.0
+VERSION=0.6.0
 curl -fLO "https://github.com/nyldn/ai-env-optimizer/releases/download/v$VERSION/install.sh" &&
 curl -fLO "https://github.com/nyldn/ai-env-optimizer/releases/download/v$VERSION/install.sh.sha256" &&
 shasum -a 256 -c install.sh.sha256 &&
@@ -328,9 +386,10 @@ stops and leaves the installation in place. Custom locations must be absolute pa
 the command and data folders must be outside the installation folder.
 
 To return a direct install to an earlier version, run that release's verified
-installer, for example `bash install.sh --version 0.4.0`. Configuration and
-reports are kept, but `report` in 0.4.0 cannot read a 0.5.0 receipt until the next
-evening run replaces it, and its uninstaller leaves `reports/history` in place. The Homebrew tap publishes only the current version, so to go
+installer, for example `bash install.sh --version 0.5.0`. Configuration and
+reports are kept. An earlier version cannot read receipts with newer content: `report` fails until the next
+evening run replaces the latest one, in 0.4.0 always and in 0.5.0 only with the weekly disk
+preview on. The 0.4.0 uninstaller leaves `reports/history` in place. The Homebrew tap publishes only the current version, so to go
 back, uninstall the formula and use the direct installer.
 
 ## Development

@@ -36,6 +36,8 @@ module AIOptimizer
         "workspace_root" => default_workspace_root,
         "schedule" => { "enabled" => false, "hour" => 21, "minute" => 0 },
         "storage" => { "warning_bytes" => DEFAULT_STORAGE_WARNING_BYTES },
+        "unattended" => false,
+        "weekly_disk_preview" => false,
         "telemetry" => false
       }
     end

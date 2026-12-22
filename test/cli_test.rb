@@ -549,7 +549,7 @@ class CLITest < Minitest::Test
     cli
   end
 
-  def test_evening_run_finds_user_tools_and_notifies_when_one_disappears
+  def test_evening_run_finds_user_tools_and_notifies_when_one_breaks
     in_tmpdir do |home|
       tool = File.join(home, ".local", "bin", "graphify")
       FileUtils.mkdir_p(File.dirname(tool))
@@ -559,7 +559,7 @@ class CLITest < Minitest::Test
       notices = []
       reports = AIOptimizer::Scheduler.stub(:inside_window?, true) do
         Array.new(2) do |run|
-          File.delete(tool) if run == 1
+          File.delete(File.join(File.dirname(tool), "graph-runtime")) if run == 1
           Time.stub(:now, Time.at(1_800_000_000 + run)) { evening_cli(home, notices).run(["run-maintenance"]) }
           JSON.parse(File.read(File.join(home, "data", "reports", "latest-run.json")))
         end
@@ -568,6 +568,65 @@ class CLITest < Minitest::Test
       refute reports.first.fetch("problems").key?("tools.graphify.present")
       assert_equal ["tools.graphify.present"], reports.last.fetch("changes").fetch("new")
       assert_equal ["New: tools.graphify.present. Run ai-env-optimizer report."], notices
+    end
+  end
+
+  def test_evening_run_without_a_workspace_root_does_not_scan_the_folder_launchd_starts_in
+    in_tmpdir do |home|
+      receipts = [nil, "git"].map do |folder|
+        FileUtils.mkdir_p(File.join(home, folder)) if folder
+        calls = []
+        AIOptimizer::Scheduler.stub(:inside_window?, true) do
+          AIOptimizer::Scanner.stub(:new, ->(_context) { calls << :scan; Struct.new(:run).new(AIOptimizer::Report.new([])) }) do
+            evening_cli(home, []).run(["run-maintenance"])
+          end
+        end
+        calls
+      end
+      assert_equal [[], [:scan]], receipts
+    end
+  end
+
+  def test_setup_saves_and_keeps_the_choices_for_an_unattended_mac
+    in_tmpdir do |home|
+      env = { "HOME" => home, "AI_ENV_OPTIMIZER_DATA_DIR" => File.join(home, "data") }
+      saved = lambda do |*flags|
+        _out, error, status = run_cli("setup", "--workspace-root", home, *flags, env: env)
+        assert status.success?, error
+        JSON.parse(File.read(File.join(home, "data", "config.json"))).values_at("unattended", "weekly_disk_preview")
+      end
+      assert_equal [false, false], saved.call
+      assert_equal [true, true], saved.call("--unattended", "--weekly-disk-preview")
+      assert_equal [true, true], saved.call
+      assert_equal [false, true], saved.call("--no-unattended")
+    end
+  end
+
+  def test_disk_command_previews_and_needs_a_token_to_move
+    in_tmpdir do |dir|
+      home = File.realpath(dir)
+      cache = File.join(home, "Library", "Caches", "example")
+      FileUtils.mkdir_p([cache, File.join(home, ".Trash"), File.join(home, "bin")])
+      tool = File.join(home, "bin", "mole")
+      File.write(tool, <<~SCRIPT)
+        #!/bin/sh
+        [ "$1" = --version ] && { echo "Mole version 1.77.0"; exit; }
+        mkdir -p "$HOME/.config/mole" && printf '=== Test ===\\n%s  # 1.5GB\\n' "$HOME/Library/Caches/example" > "$HOME/.config/mole/clean-list.txt"
+      SCRIPT
+      File.chmod(0o755, tool)
+      env = { "HOME" => home, "PATH" => "#{home}/bin:/usr/bin:/bin", "AI_ENV_OPTIMIZER_DATA_DIR" => File.join(home, "data") }
+      out, error, status = run_cli("disk", env: env)
+      assert status.success?, error
+      assert_includes out, "about 1.5 GB in 1 item."
+      refute_includes out, home
+      assert File.directory?(cache)
+
+      assert_equal 2, run_cli("disk", "--apply", "yes", env: env).last.exitstatus
+      assert_equal 3, run_cli("disk", "--apply", "0" * 64, env: env).last.exitstatus
+      out, error, status = run_cli("disk", "--apply", out[/[0-9a-f]{64}/], "--json", env: env)
+      assert status.success?, error
+      assert_equal ["moved_to_trash", 1], JSON.parse(out).values_at("status", "moved_items")
+      refute File.exist?(cache)
     end
   end
 

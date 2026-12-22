@@ -67,6 +67,9 @@ through `CLAUDE.md`.
    - For storage cleanup, first show the aggregate `--dry-run` result.
      Never infer permission to apply cleanup from a preview token. Apply only
      the exact token and filters the user explicitly approved.
+   - For the rest of the Mac, run `disk --json`, ask the user to read
+     `~/.config/mole/clean-list.txt`, and run `disk --apply` only after they approve
+     that list. Never run `mo clean`, which deletes for good and empties the Trash.
    - Sessions, transcripts, memories, worktrees, and active plugin state are
      protected and must never be reclassified as cleanup candidates ad hoc.
 
@@ -97,8 +100,10 @@ through `CLAUDE.md`.
      `io.github.nyldn.ai-optimizer.daily`.
      This legacy internal label is intentionally stable across the v0.2 rename.
    - Cleanup apply may move only catalog entries marked eligible in code, only
-     after token revalidation, and only to the current user's Trash. Scheduled
-     maintenance must never invoke cleanup.
+     after token revalidation, and only to the current user's Trash. `disk --apply` may
+     move only items of the approved Mole list, under the same conditions, and never a
+     protected catalog source. Scheduled maintenance must never invoke either one.
+   - Mole may run only as a sandboxed preview, never to delete.
    - Never silently edit or upgrade Claude Code, Codex, MCP servers, skills,
      companion tools, or repositories.
    - Keep runtime code compatible with `/usr/bin/ruby` 2.6 and the standard

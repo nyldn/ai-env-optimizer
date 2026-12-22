@@ -3,6 +3,28 @@
 All notable changes are documented here. AI Environment Optimizer follows semantic
 versioning.
 
+## 0.6.0 - 2026-12-22
+
+- Add `disk`, a preview of what can be cleaned up on the whole Mac. Mole finds the items
+  inside a sandbox that cannot delete anything, and `disk --apply TOKEN` moves exactly the
+  previewed items to the Trash. Mole's own cleanup, which deletes for good and empties the
+  Trash, is never run. `setup --weekly-disk-preview` adds the preview to the evening run.
+- Add `host.restart`: sleep, power failure, automatic macOS updates, FileVault, and
+  automatic login. After `setup --unattended`, settings that would keep an unattended
+  Mac offline are a warning.
+- Add `billing.api_keys`: API keys that replace a Claude, ChatGPT, or Antigravity
+  subscription login in this environment, in launch agents, or in provider settings.
+- Add `host.background_jobs`: launch agents that ended with an error and stayed down.
+- Add `host.credential_files`: login files that other accounts can read.
+- Warn about Claude Code before 2.1.317, Codex before 0.131.0, and Antigravity before
+  1.5.27, which have published faults. Detect Antigravity and Mole.
+- Report missing optional tools, and shared skills that differ, as information instead of
+  warnings. Several skill installers write a different version for each tool on purpose.
+- Keep the other results of an evening run when storage cannot be measured, and say in
+  `doctor` when the data folder is inside a folder that another tool manages.
+- Skip the workspace scan in an evening run when no workspace root is saved and `~/git`
+  does not exist, instead of scanning the folder that launchd starts in.
+
 ## 0.5.0 - 2026-12-22
 
 - Keep 30 days of evening receipts and record which problems are new, worse, or

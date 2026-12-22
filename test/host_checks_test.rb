@@ -1,0 +1,191 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+
+class HostChecksTest < Minitest::Test
+  PMSET = "/usr/bin/pmset -g custom"
+  UPDATES = "/usr/bin/defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates"
+  LOGIN = "/usr/bin/defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser"
+
+  def result(stdout = "", status = 0)
+    { stdout: stdout, stderr: "", status: status }
+  end
+
+  def power(sleep: 0, autorestart: 1)
+    "Battery Power:\n sleep                9\nAC Power:\n displaysleep         10\n sleep                #{sleep}\n" \
+      "#{" autorestart          #{autorestart}\n" if autorestart}"
+  end
+
+  def finding(check, home, results = {}, **options)
+    context = AIOptimizer::CheckContext.new(
+      home: home, data_dir: File.join(home, "data"), workspace_root: home, path: "",
+      runner: TestSupport::FakeCommandRunner.new(results), platform: "darwin", architecture: "arm64",
+      macos_version: "15.6", **options
+    )
+    check.new(context).call.first
+  end
+
+  def launch_agent(home, name, label:, keys: [], state: nil)
+    path = File.join(home, "Library", "LaunchAgents", "#{name}.plist")
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, "fixture")
+    extract = ->(key) { "/usr/bin/plutil -extract #{key} raw -o - #{path}" }
+    found = { extract.call("Label") => label ? result("#{label}\n") : result("", 1),
+              extract.call("EnvironmentVariables") => keys.empty? ? result("", 1) : result(keys.join("\n") + "\n") }
+    found["/bin/launchctl list #{label}"] = state ? result(state) : result("", 113)
+    found
+  end
+
+  def test_restart_settings_are_a_problem_only_on_an_unattended_mac
+    in_tmpdir do |home|
+      risky = { PMSET => result(power(sleep: 1, autorestart: 0)), UPDATES => result("1\n"), LOGIN => result("", 1) }
+      assert_equal "info", finding(AIOptimizer::RestartCheck, home, risky).status
+
+      found = finding(AIOptimizer::RestartCheck, home, risky, unattended: true)
+      assert_equal "warn", found.status
+      ["sleeps while on AC power", "stays off after a power failure", "installs macOS updates", "only once someone logs in"].each do |text|
+        assert_includes found.detail, text
+      end
+
+      safe = { PMSET => result(power), UPDATES => result("0\n"), LOGIN => result("private-account\n") }
+      found = finding(AIOptimizer::RestartCheck, home, safe, unattended: true)
+      assert_equal "pass", found.status
+      assert_includes found.detail, "Automatic login is on"
+      refute_includes found.to_h.to_s, "private-account"
+    end
+  end
+
+  def test_power_settings_that_cannot_be_read_are_unknown_on_an_unattended_mac
+    in_tmpdir do |home|
+      assert_equal "unknown", finding(AIOptimizer::RestartCheck, home, { PMSET => result("", 1) }, unattended: true).status
+      assert_equal "info", finding(AIOptimizer::RestartCheck, home, { PMSET => result("", 1) }).status
+      laptop = finding(AIOptimizer::RestartCheck, home, { PMSET => result(power(autorestart: nil)) }, unattended: true)
+      assert_equal "pass", laptop.status
+      assert_includes laptop.detail, "does not report whether it restarts"
+    end
+  end
+
+  def test_api_keys_are_found_by_name_in_every_place
+    in_tmpdir do |home|
+      assert_equal "pass", finding(AIOptimizer::BillingCheck, home, environment_names: %w[PATH OPENAI_API_KEY]).status
+
+      agents = launch_agent(home, "job", label: "private.job", keys: %w[PATH CODEX_API_KEY])
+      FileUtils.mkdir_p([File.join(home, ".claude"), File.join(home, ".gemini", "antigravity-cli")])
+      File.write(File.join(home, ".claude", "settings.json"), JSON.generate("env" => { "ANTHROPIC_API_KEY" => "private-value" }))
+      File.write(File.join(home, ".gemini", "antigravity-cli", "settings.json"), JSON.generate("modelProvider" => "gemini"))
+      found = finding(AIOptimizer::BillingCheck, home, agents, environment_names: %w[ANTHROPIC_AUTH_TOKEN])
+      assert_equal "warn", found.status
+      ["this environment", "1 launch agent,", "Claude Code settings", "Antigravity settings", "ANTHROPIC_AUTH_TOKEN, CODEX_API_KEY"].each do |text|
+        assert_includes found.detail, text
+      end
+      refute_match(/private/, found.to_h.to_s)
+    end
+  end
+
+  def test_provider_settings_that_cannot_be_read_are_not_called_clean
+    in_tmpdir do |home|
+      FileUtils.mkdir_p(File.join(home, ".claude"))
+      ["{", "[]"].each do |text|
+        File.write(File.join(home, ".claude", "settings.json"), text)
+        found = finding(AIOptimizer::BillingCheck, home)
+        assert_equal "warn", found.status
+        assert_includes found.detail, "Claude Code settings could not be read"
+      end
+    end
+  end
+
+  def test_only_jobs_that_failed_and_stopped_are_counted
+    in_tmpdir do |home|
+      agents = launch_agent(home, "failed", label: "private.failed", state: "{\n\t\"LastExitStatus\" = 256;\n};\n")
+               .merge(launch_agent(home, "restarted", label: "private.restarted", state: "{\n\t\"LastExitStatus\" = 256;\n\t\"PID\" = 12;\n};\n"))
+               .merge(launch_agent(home, "stopped", label: "private.stopped", state: "{\n\t\"LastExitStatus\" = 15;\n};\n"))
+               .merge(launch_agent(home, "fine", label: "private.fine", state: "{\n\t\"LastExitStatus\" = 0;\n};\n"))
+               .merge(launch_agent(home, "own", label: AIOptimizer::Scheduler::LABEL, state: "{\n\t\"LastExitStatus\" = 256;\n};\n"))
+               .merge(launch_agent(home, "unloaded", label: "private.unloaded"))
+               .merge(launch_agent(home, "damaged", label: nil))
+      found = finding(AIOptimizer::BackgroundJobsCheck, home, agents)
+      assert_equal "warn", found.status
+      assert_includes found.detail, "1 of 4 loaded launch agents"
+      refute_match(/private/, found.to_h.to_s)
+      in_tmpdir { |empty| assert_equal "pass", finding(AIOptimizer::BackgroundJobsCheck, empty).status }
+    end
+  end
+
+  def test_launch_agent_values_never_leave_plutil
+    in_tmpdir do |home|
+      path = File.join(home, "Library", "LaunchAgents", "job.plist")
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, <<~PLIST)
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0"><dict><key>Label</key><string>example.job</string>
+        <key>EnvironmentVariables</key><dict><key>ANTHROPIC_API_KEY</key><string>private-value</string></dict></dict></plist>
+      PLIST
+      context = Struct.new(:home, :runner).new(home, AIOptimizer::CommandRunner.new(home: home))
+      assert_equal [["example.job", ["ANTHROPIC_API_KEY"]]], AIOptimizer::LaunchAgents.new(context).all.map(&:to_a)
+    end
+  end
+
+  def test_login_files_open_to_other_accounts_warn
+    in_tmpdir do |home|
+      assert_equal "pass", finding(AIOptimizer::CredentialFilesCheck, home).status
+      { ".codex" => "auth.json", ".codex-private" => "auth.json", ".claude" => ".credentials.json" }.each do |folder, name|
+        FileUtils.mkdir_p(File.join(home, folder))
+        File.write(File.join(home, folder, name), "private-token")
+        File.chmod(0o600, File.join(home, folder, name))
+      end
+      found = finding(AIOptimizer::CredentialFilesCheck, home)
+      assert_equal ["pass", true], [found.status, found.detail.start_with?("3 login files found; 0 open")]
+
+      File.chmod(0o640, File.join(home, ".codex-private", "auth.json"))
+      found = finding(AIOptimizer::CredentialFilesCheck, home)
+      assert_equal "warn", found.status
+      assert_includes found.detail, "1 open to other accounts"
+      refute_match(/private/, found.to_h.to_s)
+
+      File.delete(File.join(home, ".codex", "auth.json"))
+      File.symlink(File.join(home, "missing"), File.join(home, ".codex", "auth.json"))
+      assert_includes finding(AIOptimizer::CredentialFilesCheck, home).detail, "1 could not be checked"
+    end
+  end
+
+  def test_versions_with_a_published_fault_warn
+    in_tmpdir do |home|
+      tools = { "claude" => ["2.1.316 (Claude Code)", "2.1.317 (Claude Code)"], "codex" => ["codex-cli 0.130.9", "codex-cli 0.131.0"], "agy" => ["1.5.26", "1.5.27"] }
+      tools.each_key { |name| File.write(File.join(home, name), "fixture") && File.chmod(0o755, File.join(home, name)) }
+      statuses = [0, 1].map do |index|
+        results = tools.map { |name, outputs| ["#{home}/#{name} --version", result("#{outputs[index]}\n")] }.to_h
+        context = AIOptimizer::CheckContext.new(
+          home: home, data_dir: File.join(home, "data"), workspace_root: home, path: home,
+          runner: TestSupport::FakeCommandRunner.new(results), platform: "darwin", architecture: "arm64", macos_version: "15.6"
+        )
+        findings = AIOptimizer::ToolsCheck.new(context).call.select { |item| tools.key?(item.affects.first) }
+        assert_equal(tools.values.map { |outputs| outputs[index][/\d+\.\d+\.\d+/] }, findings.map(&:detail))
+        findings.map(&:status)
+      end
+      assert_equal [%w[warn] * 3, %w[pass] * 3], statuses
+    end
+  end
+
+  def test_missing_optional_tools_are_informational
+    in_tmpdir do |home|
+      context = AIOptimizer::CheckContext.new(
+        home: home, data_dir: File.join(home, "data"), workspace_root: home, path: "",
+        runner: TestSupport::FakeCommandRunner.new, platform: "darwin", architecture: "arm64", macos_version: "15.6"
+      )
+      statuses = AIOptimizer::ToolsCheck.new(context).call.map { |item| [item.id[/\.(\w+)\./, 1], item.status] }.to_h
+      assert_equal({ "claude" => "warn", "codex" => "warn", "agy" => "info", "graphify" => "info", "claude_mem" => "info", "atk" => "info", "mole" => "info" }, statuses)
+    end
+  end
+
+  def test_a_data_folder_inside_a_provider_folder_is_explained
+    in_tmpdir do |home|
+      context = AIOptimizer::CheckContext.new(
+        home: home, data_dir: File.join(home, ".codex", "cache", "optimizer"), workspace_root: home, path: "",
+        runner: TestSupport::FakeCommandRunner.new, platform: "darwin", architecture: "arm64", macos_version: "15.6"
+      )
+      found = AIOptimizer::ProductCheck.new(context).call.first
+      assert_equal "warn", found.status
+      assert_includes found.message, "inside a folder"
+    end
+  end
+end

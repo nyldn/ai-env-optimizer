@@ -20,7 +20,14 @@ The doctor may inspect:
   uncommitted changes inside submodules are not looked for. Git may not contact a
   remote, so a partial clone that lacks the needed objects is unchecked too;
   so is one where only files with a content filter may have changed;
-- AI Environment Optimizer-owned configuration and launchd state.
+- AI Environment Optimizer-owned configuration and launchd state;
+- power, FileVault, automatic login, and software update settings. The account name used
+  for automatic login is discarded;
+- labels and environment variable names of launch agents in `~/Library/LaunchAgents`, and
+  how each one last ended. Values are never read;
+- the names, never the values, of variables in the current environment, and three
+  settings in Claude Code and Antigravity configuration that select an API key;
+- owner and permissions of Claude, Codex, and Gemini login files, never their contents;
 - aggregate allocated bytes and age buckets for a fixed catalog of AI-related
   storage locations and additional `~/.claude-*` and `~/.codex-*` profiles.
 
@@ -29,6 +36,7 @@ The doctor may inspect:
 - environment variable values;
 - command arguments;
 - tokens, passwords, API keys, or authorization headers;
+- launch agent labels, or the account used for automatic login;
 - MCP server names, commands, arguments, URLs, or query strings;
 - repository names, paths, remotes, file names, or file contents.
 - skill names or additional profile names;
@@ -42,7 +50,10 @@ finding.
 ## Write
 
 `doctor`, `scan`, and `agent-context` do not write. Storage inventory and
-cleanup preview do not write either.
+cleanup preview do not write either. `disk` runs Mole's preview in a sandbox without network
+access. Mole writes the list of items, which contains private paths, to
+`~/.config/mole/clean-list.txt`, and a log to `~/Library/Logs/mole`. AI Environment
+Optimizer prints and stores only totals from that list, never its paths.
 `setup`, `schedule`, and `unschedule` write or remove only AI Environment
 Optimizer-owned files and the documented launchd label.
 Scheduled maintenance replaces one local latest-run receipt after the execution-time
@@ -60,7 +71,15 @@ earlier left without a manifest is adopted only if it holds nothing but `bin`,
 `logs`, and `reports`, and a launcher or run receipt in the exact format this
 product writes proves the origin.
 
-Cleanup apply is the only mutation of third-party storage. It accepts no path,
+Storage cleanup apply and `disk --apply` are the only mutations of third-party storage.
+Neither runs from the evening job, and neither accepts a path.
+
+`disk --apply` moves the items of a list that is at most an hour old and still has the
+approved token. Folders move as a whole, including files added to them since the preview.
+A list that is not fully understood is refused. Mole skips apps that were running during
+the preview, but an app started later is not noticed.
+
+Storage cleanup apply
 protects sessions, transcripts, memories, worktrees, plugin state, and VM
 bundles, and moves only catalog-allowlisted regenerable caches or the two
 scheduler logs this product writes. It compares real folders, not only paths, so
@@ -69,7 +88,7 @@ and a same-filesystem move into a new private Trash folder. Its receipt omits
 original paths or filenames. AI Environment Optimizer never empties Trash and
 scheduled maintenance never invokes cleanup.
 
-Apply revalidates identity metadata immediately before each rename. A
+Storage cleanup apply revalidates identity metadata immediately before each rename. A
 same-user process with concurrent write access could still change a directory
 between that check and the rename because Ruby 2.6 has no portable
 directory-descriptor-relative rename API. Provider-process refusal, allowlisted

@@ -17,9 +17,24 @@ JSON document to stdout. Do not merge stderr into stdout.
 
 ## A missing tool is a warning
 
-Claude Code, Codex, Graphify, Claude-Mem, and ATK are detected independently.
-Missing optional tools warn and exit 0. Use `--strict` when warnings should
-fail CI.
+Claude Code or Codex warns when neither its desktop app nor its command is found.
+Antigravity, Graphify, Claude-Mem, ATK, and Mole are optional, so they are only information
+when missing. Warnings exit 0; use `--strict` when they should fail CI.
+
+## A disk preview fails or expires
+
+Run `mo clean --dry-run` in Terminal to see Mole's own message. Mole 1.77.0 or later is
+needed. A token works for one hour and only while the list is unchanged, so a newer preview,
+including one that you start with `mo`, replaces it.
+
+An evening preview that could not complete is reported as `disk.preview` and tried again
+the next evening. macOS can ask once whether the job may read data of other apps; until you
+answer, that preview may not complete.
+
+## An API key warning is wrong for you
+
+`billing.api_keys` cannot know how you want to pay. If you use the API on purpose, ignore
+it: the evening run notifies you only once.
 
 ## The launch agent is not loaded
 
@@ -144,3 +159,6 @@ ID. Move the required entries back before launching the affected provider.
 AI Environment Optimizer never empties Trash. The owner-only
 `latest-cleanup.json` receipt records aggregate moved counts and the exact
 Trash folder basename without recording original filenames.
+
+`disk --apply` uses a folder named `ai-env-optimizer-disk-<timestamp>-<token-prefix>`. Items
+keep their place relative to your home folder there, so move each one back to the same place.

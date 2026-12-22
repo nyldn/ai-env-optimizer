@@ -119,14 +119,14 @@ class MaintenanceTest < Minitest::Test
     end)
   end
 
-  def nightly(dir, day, statuses, allocated: 0, unknown: 0, notices: [], doctor: -> { report_with(statuses) })
+  def nightly(dir, day, statuses, allocated: 0, unknown: 0, notices: [], doctor: -> { report_with(statuses) }, **options)
     AIOptimizer::Maintenance.new(
       data_dir: dir,
       clock: -> { Time.local(2026, 8, 1, 21, 0, 0) + (day * 86_400) },
       doctor: doctor,
       storage: -> { storage_report(allocated: allocated, protected: allocated, reclaimable: 0, unknown: unknown) },
       warning_bytes: 100,
-      notifier: ->(message) { notices << message }
+      notifier: ->(message) { notices << message }, **options
     ).run
   end
 
@@ -338,6 +338,44 @@ class MaintenanceTest < Minitest::Test
 
       assert_equal "unknown", nightly(dir, 0, {}).fetch("status")
       assert_empty Dir.children(outside)
+    end
+  end
+
+  def test_storage_that_fails_does_not_discard_the_other_results
+    in_tmpdir do |dir|
+      nightly(dir, 0, { "a.old" => "warn" }, allocated: 200)
+      receipt = nightly(dir, 1, { "a.new" => "warn" }, storage: -> { raise AIOptimizer::InternalError, "overlapping" })
+      assert_equal "passed", receipt.fetch("status")
+      assert_equal({ "status" => "unknown" }, receipt.fetch("storage"))
+      assert_equal({ "new" => %w[a.new storage.inventory], "worsened" => [], "resolved" => %w[a.old] }, receipt.fetch("changes"))
+      assert_equal receipt, AIOptimizer::Maintenance.latest_receipt(dir)
+    end
+  end
+
+  def test_disk_preview_runs_once_a_week_and_notifies_once_about_a_large_result
+    in_tmpdir do |dir|
+      runs = 0
+      notices = []
+      disk = -> { runs += 1; { "items" => 3, "reclaimable_bytes" => 6 * 1000**3 } }
+      nightly(dir, 0, {}, notices: notices)
+      receipts = (1..8).map { |day| nightly(dir, day, {}, notices: notices, disk: disk) }
+      assert_equal 2, runs
+      assert_equal 2, receipts.map { |receipt| receipt.dig("disk", "checked_at") }.uniq.length
+      assert_equal ["New: disk.reclaimable. Run ai-env-optimizer report."], notices
+      assert_equal receipts.last, AIOptimizer::Maintenance.latest_receipt(dir)
+    end
+  end
+
+  def test_a_failed_disk_preview_is_repeated_and_resolves_nothing
+    in_tmpdir do |dir|
+      large = -> { { "items" => 3, "reclaimable_bytes" => 6 * 1000**3 } }
+      failing = -> { raise AIOptimizer::InternalError, "private" }
+      nightly(dir, 0, {}, disk: large)
+      failed = nightly(dir, 8, {}, disk: failing)
+      assert_equal "unknown", failed.dig("disk", "status")
+      assert_equal({ "new" => %w[disk.preview], "worsened" => [], "resolved" => [] }, failed.fetch("changes"))
+      small = -> { { "items" => 0, "reclaimable_bytes" => 0 } }
+      assert_equal %w[disk.preview disk.reclaimable], nightly(dir, 9, {}, disk: small).fetch("changes").fetch("resolved")
     end
   end
 end

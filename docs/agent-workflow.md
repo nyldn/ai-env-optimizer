@@ -93,10 +93,12 @@ result instead of starting a new check:
 `problems` maps the open finding IDs to their status, and `changes` lists the `new`,
 `worsened`, and `resolved` ones, or is `null` for a first run. After a skipped or
 incomplete run, use the same keys inside `last_completed`. The IDs match those in
-`scan --json`, which has the details and next steps. Two exist only in receipts:
-`storage.size` means that the total is over the warning threshold, and
-`storage.unknown_sources` that some locations could not be measured. Run
-`storage --json` for their current values.
+`scan --json`, which has the details and next steps. Five exist only in receipts:
+`storage.size` means that the total is over the warning threshold,
+`storage.unknown_sources` that some locations could not be measured, and
+`storage.inventory` that none could. Run `storage --json` for their current values.
+`disk.reclaimable` means that the weekly disk preview found about 5 GB or more, and
+`disk.preview` that it could not complete. Run `disk --json` for a new preview.
 
 ## Storage requests
 
@@ -113,3 +115,8 @@ protected. If the user wants cache reclamation, produce a dry-run first and
 show its aggregate counts and token. Do not apply that token until the user has
 explicitly approved the same `--older-than` and `--min-size` filters. Scheduled
 maintenance never supplies that approval and never runs cleanup.
+
+For the rest of the Mac, `disk --json` previews what Mole finds and returns totals and a
+token. Tell the user to read `~/.config/mole/clean-list.txt`, which can include files in
+their projects, and run `disk --apply` only after they approve that list. Never run
+`mo clean`, which deletes for good and empties the Trash.

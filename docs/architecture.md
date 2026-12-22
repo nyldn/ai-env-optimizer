@@ -84,6 +84,24 @@ is no copy, recursive-delete, arbitrary-path, force, or scheduled apply path.
 The owner-only receipt contains only counts, source IDs, and the Trash folder
 basename.
 
+## Disk cleanup
+
+`disk_cleanup.rb` separates finding from removing. Mole's `clean --dry-run` runs under
+`sandbox-exec` with a profile that denies network access, reads of the Trash, and writes to
+the home folder and shared folders, apart from Mole's own two folders. Its list is parsed
+strictly, so that a file name with a line break cannot pass for another path. The token is
+the hash of that list. Apply never starts Mole: it renames each listed item into a new
+mode-0700 folder in the Trash. An item is left alone if it, a folder above it, or anything
+inside it is a protected catalog source, compared by device and inode.
+
+## Host checks
+
+`host_checks.rb` reads macOS settings and launch agents through the tools Apple ships.
+Environment variables are extracted with `plutil ... raw`, which prints the names of a
+dictionary and never its values. Restart settings are a warning only after
+`setup --unattended`, because on a Mac in daily use they are a choice. Vendor login
+commands are not run: some refresh the stored login, which is not a read-only act.
+
 ## Ownership
 
 For a new installation, configuration and reports live under
@@ -115,4 +133,5 @@ instead of counting as resolved. Every run, including a skipped or incomplete on
 ends by removing this product's own `run-*.json` receipts after 30 days. The newest
 completed one is kept as the baseline, and a file that cannot be removed is left for the next run.
 Storage inventory may add an aggregate warning to the maintenance receipt, but
-maintenance has no dependency on the cleanup planner or executor.
+maintenance has no dependency on the cleanup planner or executor. The weekly disk preview is
+opt-in, and its totals are copied from receipt to receipt until the next one.
