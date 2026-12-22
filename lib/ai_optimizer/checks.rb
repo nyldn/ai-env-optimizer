@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "digest"
 require "json"
 require "rbconfig"
 
@@ -117,13 +118,17 @@ module AIOptimizer
       result = @context.runner.run([paths.first, "--version"], timeout: 5)
       version = result.success? ? result.stdout.to_s.lines.first.to_s.strip : "version unavailable"
       duplicate_note = paths.length > 1 ? "; #{paths.length} PATH matches" : ""
-      status = paths.length > 1 ? "warn" : "pass"
+      status = paths.length > 1 || !result.success? ? "warn" : "pass"
+      remediation = if !result.success?
+                      "Run #{command} --version in a terminal and repair the installation if it fails."
+                    elsif paths.length > 1
+                      "Ensure the preferred #{command} appears first; update or remove stale installations if needed."
+                    end
       Finding.new(
         id: "tools.#{id_name}.present", category: "tools", status: status,
-        message: "#{label} is available",
+        message: result.success? ? "#{label} is available" : "#{label} was found, but its version check failed",
         detail: Redactor.scrub("#{version}#{duplicate_note}", home: @context.home),
-        remediation: paths.length > 1 ?
-          "Ensure the preferred #{command} appears first; update or remove stale installations if needed." : nil,
+        remediation: remediation,
         required: false, affects: [command]
       )
     end
@@ -197,9 +202,9 @@ module AIOptimizer
     end
 
     def call
-      claude_count, claude_error = claude_server_count
+      claude_count, claude_error, claude_scopes = claude_server_count
       codex_count, codex_error = codex_server_count
-      [mcp_finding("claude", "Claude Code", claude_count, claude_error),
+      [mcp_finding("claude", "Claude Code", claude_count, claude_error, claude_scopes),
        mcp_finding("codex", "Codex", codex_count, codex_error)]
     end
 
@@ -210,29 +215,32 @@ module AIOptimizer
     private
 
     def claude_server_count
-      paths = [File.join(@context.home, ".claude.json"), File.join(@context.home, ".claude", "settings.json")]
-      count = 0
-      paths.each do |path|
-        next unless File.file?(path)
-        raise ConfigError, "symlinked Claude configuration" if File.symlink?(path)
-
-        count += count_mcp_hashes(JSON.parse(File.binread(path)))
-      end
-      [count, nil]
+      state = read_claude_json(File.join(@context.home, ".claude.json"))
+      settings = read_claude_json(File.join(@context.home, ".claude", "settings.json"))
+      projects = state["projects"].is_a?(Hash) ? state["projects"].values : []
+      project_counts = projects.map { |project| server_count(project) }.select(&:positive?)
+      user = server_count(state)
+      project = project_counts.sum
+      in_settings = server_count(settings)
+      noun = project_counts.length == 1 ? "project" : "projects"
+      scopes = "#{user} user, #{project} across #{project_counts.length} #{noun}, #{in_settings} in settings.json"
+      [user + project + in_settings, nil, scopes]
     rescue JSON::ParserError, ConfigError => error
       [0, error.class.name]
     end
 
-    def count_mcp_hashes(value)
-      case value
-      when Hash
-        direct = value["mcpServers"].is_a?(Hash) ? value["mcpServers"].length : 0
-        direct + value.values.map { |child| count_mcp_hashes(child) }.inject(0, :+)
-      when Array
-        value.map { |child| count_mcp_hashes(child) }.inject(0, :+)
-      else
-        0
-      end
+    def read_claude_json(path)
+      return {} unless File.file?(path)
+      raise ConfigError, "symlinked Claude configuration" if File.symlink?(path)
+
+      parsed = JSON.parse(File.binread(path))
+      raise ConfigError, "Claude configuration root must be an object" unless parsed.is_a?(Hash)
+
+      parsed
+    end
+
+    def server_count(value)
+      value.is_a?(Hash) && value["mcpServers"].is_a?(Hash) ? value["mcpServers"].length : 0
     end
 
     def codex_server_count
@@ -240,15 +248,16 @@ module AIOptimizer
       return [0, nil] unless File.file?(path)
       raise ConfigError, "symlinked Codex configuration" if File.symlink?(path)
 
-      count = File.foreach(path).count do |line|
-        line.match?(/^\s*\[mcp_servers\.(?:"[^"]+"|[A-Za-z0-9_.-]+)\]\s*$/)
+      # shortcut: counts [mcp_servers.NAME] tables only, use a TOML parser if inline servers need counting.
+      names = File.foreach(path, encoding: "UTF-8").map do |line|
+        line[/^\s*\[mcp_servers\.("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)[.\]]/, 1]
       end
-      [count, nil]
+      [names.compact.map { |name| name.delete("\"'") }.uniq.length, nil]
     rescue ArgumentError, ConfigError => error
       [0, error.class.name]
     end
 
-    def mcp_finding(id_name, label, count, error)
+    def mcp_finding(id_name, label, count, error, scopes = nil)
       if error
         Finding.new(
           id: "mcp.#{id_name}.parse", category: "mcp", status: "warn",
@@ -262,7 +271,7 @@ module AIOptimizer
         Finding.new(
           id: "mcp.#{id_name}.configured", category: "mcp", status: "info",
           message: "#{label} MCP inventory inspected",
-          detail: "#{count} configured #{noun}; endpoint values were not read into the report.",
+          detail: "#{count} configured #{noun}#{" (#{scopes})" if scopes}; endpoint values were not read into the report.",
           required: false, affects: [id_name]
         )
       end
@@ -280,7 +289,7 @@ module AIOptimizer
         File.join(@context.home, ".codex", "skills"),
         File.join(@context.home, ".agents", "skills")
       ]
-      names = []
+      files = []
       invalid = 0
       unavailable_links = 0
       roots.each do |root|
@@ -296,14 +305,16 @@ module AIOptimizer
           skill_file = File.join(candidate, "SKILL.md")
           next unless File.file?(skill_file)
 
-          names << name
+          files << skill_file
           invalid += 1 unless valid_frontmatter?(skill_file)
         end
       end
-      duplicates = names.group_by { |name| name }.count { |_name, matches| matches.length > 1 }
+      shared = files.group_by { |file| File.basename(File.dirname(file)) }.values.select { |matches| matches.length > 1 }
+      linked, copied = shared.partition { |matches| matches.map { |file| File.realpath(file) }.uniq.length == 1 }
+      divergent = copied.count { |matches| matches.map { |file| content_digest(file) }.compact.uniq.length > 1 }
       status = if invalid.positive?
                  "warn"
-               elsif duplicates.positive?
+               elsif shared.any?
                  "info"
                else
                  "pass"
@@ -311,11 +322,23 @@ module AIOptimizer
       findings = [Finding.new(
         id: "skills.inventory", category: "skills", status: status,
         message: "Skill inventory inspected",
-        detail: "#{names.length} skills, #{duplicates} names shared across tool roots, " \
-          "#{invalid} invalid frontmatter files",
+        detail: "#{files.length} skills, #{shared.length} names shared across tool roots " \
+          "(#{linked.length} linked to one file, #{copied.length - divergent} with matching SKILL.md, " \
+          "#{divergent} with different SKILL.md), #{invalid} invalid frontmatter files",
         remediation: invalid.positive? ? "Fix invalid SKILL.md frontmatter before using those skills." : nil,
         required: false, affects: ["claude", "codex"]
       )]
+      if divergent.positive?
+        noun = divergent == 1 ? "name has" : "names have"
+        findings << Finding.new(
+          id: "skills.divergent_copies", category: "skills", status: "warn",
+          message: "Some shared skills differ between tool roots",
+          detail: "#{divergent} shared skill #{noun} different SKILL.md content; names were omitted.",
+          remediation: "Compare skills present in more than one of ~/.claude/skills, ~/.codex/skills, and " \
+            "~/.agents/skills, then keep one version unless the difference is intended.",
+          required: false, affects: ["claude", "codex"]
+        )
+      end
       if unavailable_links.positive?
         noun = unavailable_links == 1 ? "directory" : "directories"
         findings << Finding.new(
@@ -341,6 +364,12 @@ module AIOptimizer
       !File.directory?(File.realpath(path))
     rescue SystemCallError
       true
+    end
+
+    def content_digest(path)
+      Digest::SHA256.file(path).hexdigest
+    rescue SystemCallError
+      nil
     end
 
     def valid_frontmatter?(path)
@@ -417,15 +446,18 @@ module AIOptimizer
       instructions = repos.count do |repo|
         File.file?(File.join(repo, "AGENTS.md")) || File.file?(File.join(repo, "CLAUDE.md"))
       end
-      dirty = repos.count do |repo|
-        result = @context.runner.run(["/usr/bin/git", "-C", repo, "status", "--porcelain", "--untracked-files=no"], timeout: 8)
-        result.success? && !result.stdout.to_s.empty?
+      results = repos.map do |repo|
+        @context.runner.run(["/usr/bin/git", "-C", repo, "status", "--porcelain", "--untracked-files=no"], timeout: 8)
       end
+      checked, unchecked = results.partition(&:success?)
+      dirty = checked.count { |result| !result.stdout.to_s.empty? }
       noun = repos.length == 1 ? "workspace" : "workspaces"
       [Finding.new(
-        id: "workspaces.inventory", category: "workspaces", status: "info",
+        id: "workspaces.inventory", category: "workspaces", status: unchecked.empty? ? "info" : "warn",
         message: "Workspace inventory inspected",
-        detail: "#{repos.length} Git #{noun}; #{instructions} with agent instructions; #{dirty} with tracked changes",
+        detail: "#{repos.length} Git #{noun}; #{instructions} with agent instructions; #{dirty} with tracked changes" \
+          "#{"; #{unchecked.length} could not be checked" if unchecked.any?}",
+        remediation: unchecked.empty? ? nil : "Run git status in each workspace to find the ones that fail or take over 8 seconds.",
         required: false, affects: ["workspaces"]
       )]
     rescue Errno::EACCES

@@ -118,4 +118,51 @@ class StorageScannerTest < Minitest::Test
       assert_equal before, File.stat(root).mtime
     end
   end
+
+  def test_unclassified_source_counts_only_what_other_sources_miss
+    in_tmpdir do |home|
+      FileUtils.mkdir_p(File.join(home, ".codex", "sessions"))
+      File.write(File.join(home, ".codex", "sessions", "known"), "k" * 8_192)
+      File.write(File.join(home, ".codex", "new.sqlite"), "n" * 4_096)
+      known = source(components: [".codex", "sessions"], classification: "historical", eligible: false)
+      rest = source(components: [".codex"], classification: "unclassified", eligible: false)
+
+      measurement = scan(home, [known, rest]).last
+
+      assert_equal "complete", measurement.fetch("status")
+      assert_equal 1, measurement.fetch("file_count")
+      assert_equal 1, measurement.fetch("directory_count")
+    end
+  end
+
+  def test_file_that_disappears_during_the_scan_is_skipped
+    in_tmpdir do |home|
+      root = File.join(home, "cache")
+      FileUtils.mkdir_p(root)
+      File.write(File.join(root, "a-stays"), "x")
+      vanished = File.join(root, "b-vanishes")
+      File.write(vanished, "x")
+      original = File.method(:lstat)
+      reader = lambda do |path|
+        File.delete(vanished) if path == vanished && File.exist?(vanished)
+        original.call(path)
+      end
+
+      measurement = File.stub(:lstat, reader) { scan(home).first }
+
+      assert_equal "complete", measurement.fetch("status")
+      assert_equal 1, measurement.fetch("file_count")
+    end
+  end
+
+  def test_hard_links_across_sources_are_counted_once
+    in_tmpdir do |home|
+      %w[first second].each { |name| FileUtils.mkdir_p(File.join(home, name)) }
+      File.write(File.join(home, "first", "file"), "x" * 8_192)
+      File.link(File.join(home, "first", "file"), File.join(home, "second", "file"))
+      sources = %w[first second].map { |name| source(components: [name]) }
+
+      assert_equal [1, 0], scan(home, sources).map { |item| item.fetch("file_count") }
+    end
+  end
 end

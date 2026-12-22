@@ -4,6 +4,7 @@ module AIOptimizer
   class StorageCatalog
     DEFINITIONS = [
       ["claude.projects", "claude", :home, [".claude", "projects"], "historical", false, []],
+      ["claude.transcripts", "claude", :home, [".claude", "transcripts"], "historical", false, []],
       ["claude.plugin_cache", "claude", :home, [".claude", "plugins", "cache"], "active", false, []],
       ["claude.marketplaces", "claude", :home, [".claude", "plugins", "marketplaces"], "active", false, []],
       ["claude.app_cache", "claude", :application_support, ["Claude", "Cache"], "regenerable", true, ["Claude"]],
@@ -13,26 +14,34 @@ module AIOptimizer
       ["claude.vm_bundles", "claude", :application_support, ["Claude", "vm_bundles"], "active", false, []],
       ["codex.sessions", "codex", :home, [".codex", "sessions"], "historical", false, []],
       ["codex.archived_sessions", "codex", :home, [".codex", "archived_sessions"], "historical", false, []],
+      ["codex.thread_history", "codex", :home, [".codex", "thread_history_1.sqlite"], "historical", false, []],
+      ["codex.generated_images", "codex", :home, [".codex", "generated_images"], "historical", false, []],
+      ["codex.packages", "codex", :home, [".codex", "packages"], "active", false, []],
       ["codex.plugins", "codex", :home, [".codex", "plugins"], "active", false, []],
       ["codex.worktrees", "codex", :home, [".codex", "worktrees"], "active", false, []],
       ["codex.cache", "codex", :home, [".codex", "cache"], "regenerable", true, ["Codex"]],
       ["claude_mem.index", "claude-mem", :home, [".claude-mem", "chroma"], "historical", false, []],
       ["claude_mem.database", "claude-mem", :home, [".claude-mem", "claude-mem.db"], "historical", false, []],
       ["claude_mem.logs", "claude-mem", :home, [".claude-mem", "logs"], "bounded_logs", false, []],
-      ["product.logs", "ai-env-optimizer", :data_dir, ["logs"], "bounded_logs", true, []]
+      ["product.logs", "ai-env-optimizer", :data_dir, ["logs"], "bounded_logs", true, []],
+      ["claude.unclassified", "claude", :home, [".claude"], "unclassified", false, []],
+      ["claude.app_unclassified", "claude", :application_support, ["Claude"], "unclassified", false, []],
+      ["codex.unclassified", "codex", :home, [".codex"], "unclassified", false, []],
+      ["claude_mem.unclassified", "claude-mem", :home, [".claude-mem"], "unclassified", false, []]
     ].freeze
+    PROFILE_MARKERS = { "claude" => %w[.claude.json], "codex" => %w[config.toml auth.json] }.freeze
 
     attr_reader :home, :data_dir, :sources
 
     def initialize(home:, data_dir:)
       @home = File.expand_path(home)
       @data_dir = File.expand_path(data_dir)
-      @sources = DEFINITIONS.map do |id, provider, base, components, classification, eligible, processes|
+      @sources = (DEFINITIONS + profile_definitions).map do |id, provider, base, components, classification, eligible, processes|
         StorageSource.new(
           id: id,
           provider: provider,
           base: base,
-          components: components,
+          components: id == "claude.app_cache" ? app_cache_components(components) : components,
           classification: classification,
           cleanup_eligible: eligible,
           process_names: processes
@@ -44,13 +53,38 @@ module AIOptimizer
 
     private
 
+    # Newer Claude Desktop builds make Cache a symlink to Cache.noindex.
+    def app_cache_components(components)
+      noindex = ["Claude", "Cache.noindex"]
+      File.directory?(File.join(home, "Library", "Application Support", *noindex)) ? noindex : components
+    end
+
+    # Extra profiles are numbered because their directory names can be private.
+    def profile_definitions
+      entries = begin
+        Dir.children(home).sort
+      rescue SystemCallError
+        []
+      end
+      PROFILE_MARKERS.flat_map do |provider, markers|
+        profiles = entries.select do |name|
+          path = File.join(home, name)
+          name.start_with?(".#{provider}-") && name != ".claude-mem" &&
+            !File.symlink?(path) && markers.any? { |marker| File.file?(File.join(path, marker)) }
+        end
+        profiles.each_with_index.map do |name, index|
+          ["#{provider}.profile_#{index + 1}", provider, :home, [name], "unclassified", false, []]
+        end
+      end
+    end
+
     def validate_unique_ids
       ids = sources.map(&:id)
       raise InternalError, "duplicate storage source id" unless ids.uniq.length == ids.length
     end
 
     def validate_non_overlapping_paths
-      paths = sources.map { |source| source.resolve(home: home, data_dir: data_dir) }
+      paths = sources.reject(&:unclassified?).map { |source| source.resolve(home: home, data_dir: data_dir) }
       paths.combination(2) do |left, right|
         left_prefix = left.end_with?(File::SEPARATOR) ? left : left + File::SEPARATOR
         right_prefix = right.end_with?(File::SEPARATOR) ? right : right + File::SEPARATOR

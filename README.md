@@ -40,7 +40,7 @@ skills, repositories, or launchd unless you explicitly add `--schedule`.
 Example:
 
 ```text
-AI Environment Optimizer 0.3.0
+AI Environment Optimizer 0.4.0
 
 [PASS] system.macos - macOS is supported
 [PASS] tools.claude.present - Claude Code is available
@@ -131,6 +131,9 @@ ai-env-optimizer storage --json
 
 It reports aggregate allocated, protected, and potentially reclaimable bytes
 for known Claude, Codex, Claude-Mem, and product-owned locations.
+It also counts additional `~/.claude-*` and `~/.codex-*` profiles that contain
+their provider's configuration or login file, numbered so their names stay private, and an unclassified total for provider data the
+catalog does not recognize. Both are always protected.
 Sessions, transcripts, memories, worktrees, and active plugin state are protected
 and are never cleanup candidates. Inventory and preview do not write files.
 
@@ -230,7 +233,7 @@ The direct path verifies the installer before it runs, then the installer
 verifies the release archive before changing live paths:
 
 ```sh
-VERSION=0.3.0
+VERSION=0.4.0
 curl -fLO "https://github.com/nyldn/ai-env-optimizer/releases/download/v$VERSION/install.sh"
 curl -fLO "https://github.com/nyldn/ai-env-optimizer/releases/download/v$VERSION/install.sh.sha256"
 shasum -a 256 -c install.sh.sha256
