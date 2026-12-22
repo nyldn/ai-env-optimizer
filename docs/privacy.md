@@ -1,6 +1,6 @@
 # Privacy
 
-AI Environment Optimizer 0.2.0 has no telemetry and sends no diagnostic data anywhere.
+AI Environment Optimizer has no telemetry and sends no diagnostic data anywhere.
 
 ## Read
 
@@ -9,11 +9,12 @@ The doctor may inspect:
 - macOS version and architecture;
 - executable presence and version output;
 - whether Claude Code and Codex MCP configuration can be parsed;
-- counts and basic frontmatter health for known skill directories;
+- counts, basic frontmatter health, and SKILL.md content hashes (compared
+  locally, never reported) for known skill directories;
 - counts and Git state for direct child workspaces;
 - AI Environment Optimizer-owned configuration and launchd state.
 - aggregate allocated bytes and age buckets for a fixed catalog of AI-related
-  storage locations.
+  storage locations and additional `~/.claude-*` and `~/.codex-*` profiles.
 
 ## Never report
 
@@ -22,6 +23,7 @@ The doctor may inspect:
 - tokens, passwords, API keys, or authorization headers;
 - MCP server names, commands, arguments, URLs, or query strings;
 - repository names, paths, remotes, file names, or file contents.
+- skill names or additional profile names;
 - storage source paths, original paths or filenames, session content, or
   transcript content.
 

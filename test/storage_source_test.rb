@@ -37,7 +37,7 @@ class StorageSourceTest < Minitest::Test
   end
 
   def test_protected_sources_cannot_be_cleanup_eligible
-    %w[historical active].each do |classification|
+    %w[historical active unclassified].each do |classification|
       assert_raises(ArgumentError) do
         AIOptimizer::StorageSource.new(
           id: "test.#{classification}", provider: "test", base: :home,
@@ -56,7 +56,7 @@ class StorageSourceTest < Minitest::Test
       )
       sources = catalog.sources
       ids = sources.map(&:id)
-      resolved = sources.map { |source| source.resolve(home: home, data_dir: catalog.data_dir) }
+      resolved = sources.reject(&:unclassified?).map { |source| source.resolve(home: home, data_dir: catalog.data_dir) }
 
       assert_equal ids.uniq.sort, ids.sort
       assert_equal resolved.uniq.sort, resolved.sort
@@ -65,11 +65,44 @@ class StorageSourceTest < Minitest::Test
         refute right.start_with?(left + File::SEPARATOR), "#{right} nested below #{left}"
       end
       protected_sources = sources.select do |source|
-        %w[historical active].include?(source.classification)
+        %w[historical active unclassified].include?(source.classification)
       end
       refute_empty protected_sources
       assert protected_sources.none?(&:cleanup_eligible?)
       assert sources.any? { |source| source.id == "product.logs" && source.cleanup_eligible? }
+    end
+  end
+
+  def catalog_for(home)
+    AIOptimizer::StorageCatalog.new(home: home, data_dir: File.join(home, "data"))
+  end
+
+  def test_app_cache_uses_the_noindex_directory_behind_the_symlink
+    in_tmpdir do |home|
+      app = File.join(home, "Library", "Application Support", "Claude")
+      app_cache = -> { catalog_for(home).sources.find { |source| source.id == "claude.app_cache" } }
+      FileUtils.mkdir_p(app)
+      assert_equal "Cache", app_cache.call.components.last
+
+      FileUtils.mkdir_p(File.join(app, "Cache.noindex"))
+      File.symlink("Cache.noindex", File.join(app, "Cache"))
+      assert_equal "Cache.noindex", app_cache.call.components.last
+      refute app_cache.call.symlinked_component?(home: home, data_dir: File.join(home, "data"))
+    end
+  end
+
+  def test_other_profiles_are_found_by_marker_and_protected
+    in_tmpdir do |home|
+      { ".claude-private" => ".claude.json", ".codex-private" => "config.toml",
+        ".claude-mem" => ".claude.json", ".claude-unrelated" => "notes.txt" }.each do |name, marker|
+        FileUtils.mkdir_p(File.join(home, name))
+        File.write(File.join(home, name, marker), "{}")
+      end
+      File.symlink(File.join(home, ".claude-private"), File.join(home, ".claude-linked"))
+
+      profiles = catalog_for(home).sources.select { |source| source.id.include?("profile") }
+      assert_equal %w[claude.profile_1 codex.profile_1], profiles.map(&:id).sort
+      assert profiles.none?(&:cleanup_eligible?)
     end
   end
 end

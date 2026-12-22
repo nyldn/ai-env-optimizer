@@ -2,7 +2,7 @@
 
 module AIOptimizer
   class StorageSource
-    CLASSIFICATIONS = %w[regenerable bounded_logs historical active].freeze
+    CLASSIFICATIONS = %w[regenerable bounded_logs historical active unclassified].freeze
     BASES = %i[home application_support data_dir].freeze
 
     attr_reader :id, :provider, :base, :components, :classification,
@@ -18,7 +18,7 @@ module AIOptimizer
       if components.any? { |item| item.to_s.empty? || %w[. ..].include?(item) || item.to_s.include?(File::SEPARATOR) }
         raise OwnershipError, "unsafe storage component"
       end
-      if cleanup_eligible && %w[historical active].include?(classification)
+      if cleanup_eligible && %w[historical active unclassified].include?(classification)
         raise ArgumentError, "protected storage cannot be cleanup eligible"
       end
 
@@ -34,6 +34,11 @@ module AIOptimizer
 
     def cleanup_eligible?
       @cleanup_eligible
+    end
+
+    # An unclassified source covers whatever other catalog sources under its root do not.
+    def unclassified?
+      classification == "unclassified"
     end
 
     def resolve(home:, data_dir:)

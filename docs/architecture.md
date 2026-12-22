@@ -56,8 +56,10 @@ does not infer repair commands or introduce another mutation path.
 ## Storage subsystem
 
 The immutable catalog classifies known Claude, Codex, Claude-Mem, and
-product-owned locations as `regenerable`, `bounded_logs`, `historical`, or
-`active`. Only entries explicitly marked cleanup-eligible in source code can
+product-owned locations as `regenerable`, `bounded_logs`, `historical`,
+`active`, or `unclassified`. An `unclassified` source measures what the other
+entries under a provider root miss, and is never cleanup-eligible. Additional
+provider profiles are recognized by a marker file and reported by number. Only entries explicitly marked cleanup-eligible in source code can
 reach the planner. Historical sessions and memories plus active worktrees,
 plugin state, and VM bundles cannot be made eligible through CLI arguments or
 configuration.

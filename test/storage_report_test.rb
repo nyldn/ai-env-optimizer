@@ -62,4 +62,13 @@ class StorageReportTest < Minitest::Test
     unknown = measurements.first.merge("status" => "unknown", "allocated_bytes" => 0)
     assert_equal 1, AIOptimizer::StorageReport.new([unknown], warning_bytes: 10_000).exit_code
   end
+
+  def test_unclassified_bytes_are_totalled_and_stay_protected
+    other = measurements.first.merge("id" => "codex.unclassified", "classification" => "unclassified")
+    report = AIOptimizer::StorageReport.new(measurements + [other], warning_bytes: 10_000)
+
+    assert_equal 2_048, report.summary.fetch("unclassified_bytes")
+    assert_equal 4_096, report.summary.fetch("protected_bytes")
+    assert_includes report.to_text, "Unclassified (included in protected): 2.0 KiB"
+  end
 end

@@ -266,4 +266,119 @@ class ChecksTest < Minitest::Test
       assert_includes finding.remediation, "frontmatter"
     end
   end
+
+  def finding_for(dir, id, path: "", runner: TestSupport::FakeCommandRunner.new, engine: AIOptimizer::Doctor)
+    context = AIOptimizer::CheckContext.new(
+      home: dir, data_dir: File.join(dir, "data"), workspace_root: dir,
+      path: path, runner: runner,
+      platform: "darwin", architecture: "arm64", macos_version: "15.6"
+    )
+    engine.new(context).run.findings.find { |item| item.id == id }
+  end
+
+  def write_skill(dir, tool_root, name, description)
+    skill = File.join(dir, tool_root, "skills", name)
+    FileUtils.mkdir_p(skill)
+    File.write(File.join(skill, "SKILL.md"), "---\nname: #{name}\ndescription: #{description}\n---\n")
+    skill
+  end
+
+  def test_codex_mcp_count_ignores_nested_tables
+    in_tmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, ".codex"))
+      File.write(File.join(dir, ".codex", "config.toml"), <<~TOML)
+        [mcp_servers.alpha] # trailing comment
+        command = "a"
+        [mcp_servers.alpha.env]
+        KEY = "value"
+        [mcp_servers.alpha.tools.run]
+        approval_mode = "approve"
+        [mcp_servers."dotted.name"]
+        command = "b"
+        [mcp_servers.only_nested.env]
+        KEY = "value"
+        [mcp_servers_unrelated.gamma]
+      TOML
+
+      assert_includes finding_for(dir, "mcp.codex.configured").detail, "3 configured servers"
+    end
+  end
+
+  def test_claude_mcp_count_is_split_by_scope
+    in_tmpdir do |dir|
+      servers = { "one" => {}, "two" => {} }
+      File.write(File.join(dir, ".claude.json"), JSON.generate(
+        "mcpServers" => servers,
+        "projects" => {
+          "/private/a" => { "mcpServers" => { "three" => {} } },
+          "/private/b" => { "mcpServers" => {} },
+          "/private/c" => nil
+        },
+        "unrelatedCache" => { "mcpServers" => servers }
+      ))
+      FileUtils.mkdir_p(File.join(dir, ".claude"))
+      File.write(File.join(dir, ".claude", "settings.json"), JSON.generate("mcpServers" => { "four" => {} }))
+
+      detail = finding_for(dir, "mcp.claude.configured").detail
+      assert_includes detail, "4 configured servers (2 user, 1 across 1 project, 1 in settings.json)"
+      refute_includes detail, "/private"
+    end
+  end
+
+  def test_only_shared_skills_with_different_content_warn
+    in_tmpdir do |dir|
+      source = write_skill(dir, ".agents", "linked", "same")
+      FileUtils.mkdir_p(File.join(dir, ".claude", "skills"))
+      File.symlink(source, File.join(dir, ".claude", "skills", "linked"))
+      [".claude", ".codex"].each { |root| write_skill(dir, root, "copied", "same") }
+
+      inventory = finding_for(dir, "skills.inventory")
+      assert_equal "info", inventory.status
+      assert_includes inventory.detail, "1 linked to one file, 1 identical copies, 0 with different content"
+      assert_nil finding_for(dir, "skills.divergent_copies")
+
+      [".claude", ".codex"].each { |root| write_skill(dir, root, "private-drift", root) }
+      divergent = finding_for(dir, "skills.divergent_copies")
+      assert_equal "warn", divergent.status
+      assert_includes divergent.detail, "1 shared skill name"
+      refute_includes divergent.to_h.to_s, "private-drift"
+    end
+  end
+
+  def test_failed_git_status_is_not_reported_as_clean
+    in_tmpdir do |dir|
+      repo = File.join(dir, "private-repo")
+      FileUtils.mkdir_p(File.join(repo, ".git"))
+      command = "/usr/bin/git -C #{repo} status --porcelain --untracked-files=no"
+      runner = TestSupport::FakeCommandRunner.new(command => { stdout: "", stderr: "", status: 124, timed_out: true })
+
+      finding = finding_for(dir, "workspaces.inventory", runner: runner, engine: AIOptimizer::Scanner)
+      assert_equal "warn", finding.status
+      assert_includes finding.detail, "1 could not be checked"
+      refute_includes finding.to_h.to_s, "private-repo"
+    end
+  end
+
+  def test_failed_version_command_warns
+    in_tmpdir do |dir|
+      executable = File.join(dir, "codex")
+      File.write(executable, "fixture")
+      File.chmod(0o755, executable)
+      runner = TestSupport::FakeCommandRunner.new("#{executable} --version" => { stdout: "", stderr: "", status: 1 })
+
+      finding = finding_for(dir, "tools.codex.present", path: dir, runner: runner)
+      assert_equal "warn", finding.status
+      assert_includes finding.message, "version check failed"
+      assert_includes finding.remediation, "codex --version"
+    end
+  end
+
+  def test_claude_configuration_that_is_not_an_object_is_a_parse_warning
+    in_tmpdir do |dir|
+      File.write(File.join(dir, ".claude.json"), "[]")
+
+      assert_equal "warn", finding_for(dir, "mcp.claude.parse").status
+      assert finding_for(dir, "mcp.codex.configured")
+    end
+  end
 end

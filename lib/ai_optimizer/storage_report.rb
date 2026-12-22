@@ -33,6 +33,8 @@ module AIOptimizer
                                          .sum { |item| item.fetch("allocated_bytes") },
         "protected_bytes" => complete.reject { |item| item.fetch("cleanup_eligible") }
                                       .sum { |item| item.fetch("allocated_bytes") },
+        "unclassified_bytes" => complete.select { |item| item.fetch("classification") == "unclassified" }
+                                         .sum { |item| item.fetch("allocated_bytes") },
         "unknown_sources" => measurements.count { |item| item.fetch("status") == "unknown" }
       }
     end
@@ -61,6 +63,7 @@ module AIOptimizer
         "Allocated: #{format_bytes(totals.fetch("allocated_bytes"))}",
         "Potentially reclaimable: #{format_bytes(totals.fetch("reclaimable_bytes"))}",
         "Protected: #{format_bytes(totals.fetch("protected_bytes"))}",
+        "Unclassified (included in protected): #{format_bytes(totals.fetch("unclassified_bytes"))}",
         ""
       ]
       measurements.each do |item|

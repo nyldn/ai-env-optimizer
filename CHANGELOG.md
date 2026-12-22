@@ -3,6 +3,24 @@
 All notable changes are documented here. AI Environment Optimizer follows semantic
 versioning.
 
+## Unreleased
+
+- Count each Codex MCP server once instead of also counting its nested tables,
+  and split the Claude Code count into user, project, and `settings.json` scope.
+- Compare skills shared across tool roots. Links to one file and identical
+  copies stay informational; copies with different content now warn.
+- Warn when `git status` or a tool's `--version` command fails or times out.
+  These were previously reported as clean and available.
+- Find the Claude Desktop cache behind its `Cache.noindex` symlink. The symlink
+  made `storage` exit 1 and made cleanup preview refuse to run.
+- Include Codex thread history, packages, and generated images, Claude
+  transcripts, and additional `~/.claude-*` and `~/.codex-*` profiles in
+  storage totals. Profiles are numbered so their names stay private.
+- Add an unclassified total for data no catalog entry covers. It is always
+  protected from cleanup.
+- Skip files that disappear during a storage scan instead of discarding the
+  whole measurement.
+
 ## 0.3.0 - 2026-09-05
 
 - Detect Claude and Codex desktop bundles separately from standalone PATH CLIs,
