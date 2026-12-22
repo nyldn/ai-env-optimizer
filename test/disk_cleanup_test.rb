@@ -90,8 +90,10 @@ class DiskCleanupTest < Minitest::Test
       File.symlink(outside, File.join(home, "Library", "Caches", "link"))
       paths = [home, File.dirname(sessions), sessions, File.join(sessions, "file"), profile, real, File.join(home, ".Trash"),
                File.join(home, "data"), File.join(home, "Library", "Caches", "link"), "#{home}/Library/../.claude/projects",
+               folder(home, ".gemini", "tmp"), File.join(home, ".claude.json"), File.join(folder(home, "Library", "LaunchAgents"), "file"),
                File.join(home, ".CLAUDE", "projects"), File.join(home, "missing"),
                "#{home}/../#{File.basename(home)}/elsewhere", File.dirname(folder(home, "Library", "Application Support", "Claude"))]
+      File.write(File.join(home, ".claude.json"), "{}")
       disk = cleanup(home, FakeMole.new(home, list(paths)))
       preview = disk.preview
       assert_equal 0, preview.fetch("items")
@@ -195,13 +197,18 @@ class DiskCleanupTest < Minitest::Test
       mole.define_singleton_method(:write) do |text|
         super(text)
         second ||= begin
-          AIOptimizer::DiskCleanup.new(home: home, data_dir: File.join(home, "data"), runner: self, executable: "/opt/mole").preview
+          AIOptimizer::DiskCleanup.new(home: home, data_dir: File.join(home, "other-data"), runner: self, executable: "/opt/mole").preview
         rescue AIOptimizer::InternalError => error
           error.message
         end
       end
-      assert_equal 1, cleanup(home, mole).preview.fetch("items")
+      token = cleanup(home, mole).preview.fetch("token")
       assert_includes second, "is running"
+      File.open(home) do |evening|
+        evening.flock(File::LOCK_EX)
+        assert_includes assert_raises(AIOptimizer::InternalError) { cleanup(home, mole).apply(token) }.message, "is running"
+      end
+      assert_equal 1, cleanup(home, mole).apply(token).fetch("moved_items")
     end
   end
 
@@ -224,7 +231,7 @@ class DiskCleanupTest < Minitest::Test
   def test_unknown_sizes_and_section_names_are_not_passed_off
     with_home do |home|
       one, two = %w[one two].map { |name| folder(home, "Library", "Caches", name) }
-      preview = cleanup(home, FakeMole.new(home, "=== private-customer ===\n#{one}  # size unknown\n=== Browsers ===\n#{two}  # 2KB\n")).preview
+      preview = cleanup(home, FakeMole.new(home, "#{one}  # size unknown\n=== private-customer ===\n=== Browsers ===\n#{two}  # 2KB\n")).preview
       assert_equal [2, 2000, 1], preview.values_at("items", "reclaimable_bytes", "unknown_sizes")
       assert_equal %w[Browsers Other], preview.fetch("sections").map { |section| section.fetch("name") }.sort
       refute_includes preview.to_s, "private-customer"
@@ -260,6 +267,7 @@ class DiskCleanupTest < Minitest::Test
   def test_a_missing_old_or_failing_mole_is_explained
     with_home do |home|
       stale = FakeMole.new(home, nil).tap { |mole| mole.write(list([])) }
+      assert_includes assert_raises(AIOptimizer::InternalError) { cleanup(home, FakeMole.new(home, "\n")).preview }.message, "did not write"
       { "did not write" => stale, "1.77.0 or later" => FakeMole.new(home, "", version: "1.52.0"),
         "or later is needed" => FakeMole.new(home, "", version_status: 1), "preview failed" => FakeMole.new(home, "", status: 1) }.each do |text, mole|
         assert_includes assert_raises(AIOptimizer::InternalError) { cleanup(home, mole).preview }.message, text

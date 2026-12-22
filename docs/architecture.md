@@ -93,8 +93,9 @@ files. Its list is parsed strictly, and a file name with a line break that could
 another path stops the preview. What may move is saved with each item's device and inode, and
 the token is the hash of that saved list. Apply never starts Mole or reads its list: it
 checks each saved item again and renames it into a new mode-0700 folder in the Trash. An item
-is left alone if it, a folder above it, or anything inside it is a protected catalog source
-or the target of a link in one, compared by device and inode.
+is left alone if it is, is inside, or contains a protected catalog source or the target of a
+link in one. Folders are compared by device and inode; the files in an item are not searched
+for hard links, because the other link survives the move.
 
 ## Host checks
 

@@ -200,7 +200,8 @@ each keeps its place relative to your home folder. An item that was replaced sin
 preview stays. The token expires after an hour, or when another preview replaces the list.
 Links, anything reached through a link, items outside your home folder or on another volume,
 whatever a link in a protected folder leads to, and everything under `~/.claude`,
-`~/.codex`, `~/.claude-mem`, and additional profiles are never listed. Mole's own cleanup
+`~/.codex`, `~/.claude-mem`, `~/.gemini`, `~/Library/LaunchAgents`, and additional profiles
+are never listed. Mole's own cleanup
 command, which deletes for good and empties the Trash, is never run. Emptying the
 Trash frees the space, except for files that are also hard-linked from somewhere else.
 
@@ -214,7 +215,8 @@ ai-env-optimizer setup --unattended --weekly-disk-preview
 ```
 
 `--unattended` makes `host.restart` warn when the Mac sleeps on AC power, stays off after a
-power failure, or restarts by itself for macOS updates. It changes no setting. FileVault
+power failure, or restarts by itself for macOS updates, and say `unknown` when one of these
+cannot be read. It changes no setting. FileVault
 and automatic login are reported but never warned about, because turning FileVault off to
 avoid a manual unlock is your decision. `--weekly-disk-preview` adds the disk preview to one
 evening run a week and reports `disk.reclaimable` when about 5 GB or more can go. Nothing is
@@ -225,12 +227,12 @@ Three more checks run on every Mac:
 
 - `billing.api_keys` warns when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or
   `CODEX_API_KEY` is set where it replaces your subscription login. It looks at the
-  current environment, launch agents, and Claude Code and Antigravity settings, not at
-  shell profiles or scripts.
+  current environment, launch agents, and your user settings for Claude Code and
+  Antigravity, not at project settings, shell profiles, or scripts.
 - `host.background_jobs` warns when a job in `~/Library/LaunchAgents` ended with an error
-  and is not running.
-- `host.credential_files` warns when another account can read a Claude, Codex, or Gemini
-  login file.
+  and is not running. For this product's own evening job, use `report`.
+- `host.credential_files` warns when the mode or access list of a Claude, Codex, or Gemini
+  login file lets another account in.
 
 ## Evening maintenance
 

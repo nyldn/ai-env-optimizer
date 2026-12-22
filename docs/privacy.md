@@ -54,7 +54,7 @@ cleanup preview do not write either. `disk` runs Mole's preview in a sandbox wit
 access. Mole writes the list of items, which contains private paths, to
 `~/.config/mole/clean-list.txt`, and a log to `~/Library/Logs/mole`. AI Environment
 Optimizer saves the items that can move, with their paths, as the owner-only
-`disk-preview.json` in its data folder, and deletes that file after an apply. It prints only
+`disk-preview.json` in its data folder, and deletes that file after an apply if the folder is writable. It prints only
 totals per section, never a path, and keeps only totals in receipts.
 `setup`, `schedule`, and `unschedule` write or remove only AI Environment
 Optimizer-owned files and the documented launchd label.

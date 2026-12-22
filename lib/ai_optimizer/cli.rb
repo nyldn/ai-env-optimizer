@@ -269,7 +269,7 @@ module AIOptimizer
         return 0
       end
       if token
-        @stdout.puts("Moved #{items(result.fetch("moved_items"))}, about #{gigabytes(result.fetch("moved_bytes"))}, to Trash/#{result.fetch("trash_folder")}.")
+        @stdout.puts("Moved #{items(result.fetch("moved_items"))}, about #{gigabytes(result.fetch("moved_bytes"))} when previewed, to Trash/#{result.fetch("trash_folder")}.")
         print_unknown_sizes(result)
         @stdout.puts("Left in place: #{result.fetch("skipped_items")}. The space is free once you empty the Trash.")
         return 0
@@ -459,7 +459,7 @@ module AIOptimizer
         nil
       end
       # Without a saved or usual workspace root, launchd's own folder would be scanned instead.
-      engine = values || Dir.exist?(File.join(home_dir, "git")) ? Scanner : Doctor
+      engine = (values || Dir.exist?(File.join(home_dir, "git"))) ? Scanner : Doctor
       maintenance = Maintenance.new(
         data_dir: data_dir,
         doctor: -> { engine.new(build_context(nil, path: maintenance_path)).run },

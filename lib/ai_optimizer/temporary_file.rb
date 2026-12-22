@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "fileutils"
+require "open3"
 require "securerandom"
 
 module AIOptimizer
@@ -14,9 +15,7 @@ module AIOptimizer
       file = File.open(path, File::WRONLY | File::CREAT | File::EXCL, mode)
       begin
         file.chmod(mode)
-        # An access list inherited from the folder could let another account read the file.
-        raise Errno::EPERM unless system("/bin/chmod", "-N", path)
-
+        remove_access_lists(path)
         file.write(content)
         file.flush
         file.fsync
@@ -27,6 +26,15 @@ module AIOptimizer
         file.close
       end
       path
+    end
+
+    # An access list, often inherited from a folder, could let another account in despite the mode.
+    # Some volumes have none, and there chmod -N fails.
+    def remove_access_lists(*paths)
+      return if system("/bin/chmod", "-N", *paths, out: File::NULL, err: File::NULL)
+
+      listing, status = Open3.capture2("/bin/ls", "-lde", *paths, err: File::NULL)
+      raise Errno::EPERM if !status.success? || listing.match?(/^ +\d+: /)
     end
 
     def replace(target, content, mode)

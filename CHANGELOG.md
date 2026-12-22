@@ -12,8 +12,9 @@ versioning.
 - Add `host.restart`: sleep, power failure, automatic macOS updates, FileVault, and
   automatic login. After `setup --unattended`, settings that would keep an unattended
   Mac offline are a warning.
-- Add `billing.api_keys`: API keys that replace a Claude, ChatGPT, or Antigravity
-  subscription login in this environment, in launch agents, or in provider settings.
+- Add `billing.api_keys`: API keys that replace a Claude or ChatGPT subscription login in
+  this environment, in launch agents, or in your Claude Code settings, and Antigravity
+  settings that select an API key.
 - Add `host.background_jobs`: launch agents that ended with an error and stayed down.
 - Add `host.credential_files`: login files whose mode or access list lets other accounts in.
 - Warn about Claude Code before 2.1.317, Codex before 0.131.0, and Antigravity before
@@ -25,8 +26,7 @@ versioning.
   warnings. Several skill installers write a different version for each tool on purpose.
 - Keep the other results of an evening run when storage cannot be measured, and say in
   `doctor` when the data folder is inside a folder that another tool manages.
-- Remove access lists that a custom data folder passes on from the files written there, and
-  read command output beyond 2,000 characters.
+- Remove access lists that let other accounts into the data folder, and read command output beyond 2,000 characters.
 - Skip the workspace scan in an evening run when no workspace root is saved and `~/git`
   does not exist, instead of scanning the folder that launchd starts in.
 

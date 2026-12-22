@@ -636,6 +636,16 @@ class CLITest < Minitest::Test
       end
       out, = run_cli("report", env: { "HOME" => home, "AI_ENV_OPTIMIZER_DATA_DIR" => data })
       assert_includes out, "Storage: unknown, it could not be measured"
+
+      { -> { { "items" => 2, "reclaimable_bytes" => 6 * 1000**3, "unknown_sizes" => 1 } } => ["about 6.0 GB can go", "Size unknown for 1 item"],
+        -> { raise "private" } => ["could not complete"] }.each do |disk, texts|
+        FileUtils.rm_rf(File.join(data, "reports"))
+        AIOptimizer::Scheduler.stub(:inside_window?, true) do
+          AIOptimizer::Maintenance.new(data_dir: data, doctor: -> { AIOptimizer::Report.new([]) }, disk: disk).run
+        end
+        out, = run_cli("report", env: { "HOME" => home, "AI_ENV_OPTIMIZER_DATA_DIR" => data })
+        texts.each { |text| assert_includes out, text }
+      end
     end
   end
 

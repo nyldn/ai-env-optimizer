@@ -67,9 +67,9 @@ module AIOptimizer
 
     private
 
-    # Two runs would share Mole's list and the saved one.
+    # Two runs would share Mole's list, which belongs to the home folder, whatever the data folder is.
     def exclusively
-      File.open(@data_dir) do |folder|
+      File.open(@home) do |folder|
         raise InternalError, "another disk preview or cleanup is running; try again when it is done" unless folder.flock(File::LOCK_EX | File::LOCK_NB)
 
         yield
@@ -177,7 +177,9 @@ module AIOptimizer
       text = text.dup.force_encoding(Encoding::UTF_8)
       raise InternalError, "Mole's preview could not be read" unless text.valid_encoding?
 
-      section = nil
+      raise InternalError, "Mole did not write a new preview" if text.strip.empty?
+
+      section = "Other"
       items = text.split("\n").each_with_object([]) do |line, found|
         case line
         when "", /\A#/ then next
@@ -208,7 +210,8 @@ module AIOptimizer
       sources = StorageCatalog.new(home: @home, data_dir: @data_dir).sources
       links = CleanupPlanner.new(sources: sources, home: @home, data_dir: @data_dir).protected_links
       protected_paths = sources.reject(&:cleanup_eligible?).map { |source| source.resolve(home: @home, data_dir: @data_dir) }
-      protected_paths += [@data_dir, trash, File.dirname(File.join(@home, *MOLE_LIST))]
+      protected_paths += [@data_dir, trash, File.dirname(File.join(@home, *MOLE_LIST)), File.expand_path("../..", __dir__)]
+      protected_paths += [%w[.claude.json], %w[.gemini], %w[Library LaunchAgents]].map { |parts| File.join(@home, *parts) }
       protected_paths |= protected_paths.select { |path| File.exist?(path) }.map { |path| File.realpath(path) }
       # Compared by identity, because names can differ in letter case on a Mac volume.
       kept = StorageWalk.identities(protected_paths)

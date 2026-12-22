@@ -178,6 +178,7 @@ module AIOptimizer
 
           file.chmod(0o600)
         end
+        TemporaryFile.remove_access_lists(path)
       end
     rescue Errno::ELOOP
       raise OwnershipError, "refusing to use a symlinked log file"

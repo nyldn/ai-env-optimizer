@@ -134,6 +134,8 @@ module AIOptimizer
         raise OwnershipError, "refusing to claim a nonempty unowned data directory"
       end
       File.chmod(0o700, data_dir)
+      folders = [data_dir] + %w[bin logs reports reports/history].map { |name| File.join(data_dir, name) }
+      TemporaryFile.remove_access_lists(*folders.select { |path| File.directory?(path) && !File.symlink?(path) })
       write_manifest unless owned_manifest?
     end
 

@@ -56,16 +56,16 @@ module AIOptimizer
       problems << "it installs macOS updates, and restarts for them, by itself" if updates == "1"
       status = if !@context.unattended
                  "info"
-               elsif power.nil?
-                 "unknown"
+               elsif problems.any?
+                 "warn"
                else
-                 problems.empty? ? "pass" : "warn"
+                 power.nil? || updates.is_a?(Symbol) ? "unknown" : "pass"
                end
       [Finding.new(
         id: "host.restart", category: "host", status: status,
         message: "Restart behavior inspected",
         detail: [power ? nil : "Power settings could not be read.", sentence(problems), restart_note(power), update_note(updates), login_note].compact.join(" "),
-        remediation: remediation(status),
+        remediation: remediation(status, power),
         required: false, affects: ["macos"]
       )]
     end
@@ -125,11 +125,12 @@ module AIOptimizer
       end
     end
 
-    def remediation(status)
+    def remediation(status, power)
       case status
       when "warn"
         "Change these in System Settings > Energy and General > Software Update, or run ai-env-optimizer setup --no-unattended if somebody uses this Mac."
-      when "unknown" then "Run /usr/bin/pmset -g custom in Terminal, then retry."
+      when "unknown"
+        power ? "Turn automatic macOS updates on or off in System Settings > General > Software Update, then retry." : "Run /usr/bin/pmset -g custom in Terminal, then retry."
       when "info" then "If this Mac runs without anybody at it, run ai-env-optimizer setup --unattended to be warned about these settings."
       end
     end
@@ -164,7 +165,7 @@ module AIOptimizer
       [Finding.new(
         id: "billing.api_keys", category: "billing", status: warn ? "warn" : "pass",
         message: "Settings that replace a subscription login inspected",
-        detail: "#{detail} Values are not reported. Keys set in shell profiles or inside scripts are not found.",
+        detail: "#{detail} Values are not reported. Keys set in project settings, in shell profiles, or inside scripts are not found.",
         remediation: if !places.empty?
                        "Remove the key where you want to use your Claude or ChatGPT subscription. Ignore this if you meant to pay through the API."
                      elsif warn
@@ -206,7 +207,8 @@ module AIOptimizer
   class BackgroundJobsCheck
     ID_PREFIXES = %w[host.background_jobs].freeze
     OWN_LABELS = [Scheduler::LABEL, "homebrew.mxcl.ai-optimizer"].freeze
-    STOPPED = "15" # SIGTERM, which is how launchd stops a job
+    # A wait status: an exit code times 256, or a signal. launchd stops jobs, also idle ones, with SIGTERM and SIGKILL.
+    STOPPED = %w[0 9 15].freeze
     NOT_LOADED = 113
 
     def initialize(context)
@@ -227,7 +229,7 @@ module AIOptimizer
       [Finding.new(
         id: "host.background_jobs", category: "host", status: status,
         message: "Background jobs inspected",
-        detail: "#{failed} of #{loaded} loaded launch agents last ended with an error or were killed, and are not running. " \
+        detail: "#{failed} of #{loaded} loaded launch agents last ended with an error and are not running. " \
           "#{"#{unchecked} could not be checked. " if unchecked.positive?}Names are omitted; only ~/Library/LaunchAgents is checked.",
         remediation: if failed.positive?
                        "Run launchctl list, look for a Status other than 0 beside the jobs in ~/Library/LaunchAgents, then read that job's log."
@@ -252,7 +254,7 @@ module AIOptimizer
       return :unchecked unless result.success? && status
 
       running = result.stdout.match?(/^\s*"PID" = \d+;/)
-      running || ["0", STOPPED].include?(status) ? :fine : :failed
+      running || STOPPED.include?(status) ? :fine : :failed
     end
   end
 
@@ -295,6 +297,7 @@ module AIOptimizer
       return nil unless StorageWalk.present?(path)
 
       stat = File.stat(path)
+      return :unchecked unless stat.file?
       return :exposed unless stat.owned? && (stat.mode & 0o077).zero?
 
       listing = @context.runner.run(["/bin/ls", "-lde", File.realpath(path)], timeout: 5)

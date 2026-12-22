@@ -65,7 +65,7 @@ class HostChecksTest < Minitest::Test
     in_tmpdir do |home|
       assert_equal "unknown", finding(AIOptimizer::RestartCheck, home, { PMSET => result("", 1) }, unattended: true).status
       assert_equal "info", finding(AIOptimizer::RestartCheck, home, { PMSET => result("", 1) }).status
-      laptop = finding(AIOptimizer::RestartCheck, home, { PMSET => result(power(autorestart: nil)) }, unattended: true)
+      laptop = finding(AIOptimizer::RestartCheck, home, { PMSET => result(power(autorestart: nil)), UPDATES => result("0\n") }, unattended: true)
       assert_equal "pass", laptop.status
       assert_includes laptop.detail, "does not report whether it restarts"
     end
@@ -78,7 +78,9 @@ class HostChecksTest < Minitest::Test
         { VAULT => result("", 1) } => "FileVault status could not be read", { LOGIN => result("", 124) } => "Automatic login could not be read",
         { PMSET => result("AC Power:\n displaysleep         10\n") } => "Power settings could not be read", { UPDATES => result("\n") } => "updates by itself is not set",
         { VAULT => result("FileVault is On.\n") } => "must unlock the disk" }.each do |change, text|
-        detail = finding(AIOptimizer::RestartCheck, home, known.merge(change), unattended: true).detail
+        found = finding(AIOptimizer::RestartCheck, home, known.merge(change), unattended: true)
+        assert_equal change.key?(UPDATES) || change.key?(PMSET) ? "unknown" : "pass", found.status
+        detail = found.detail
         assert_includes detail, text
         refute_includes detail, "only once someone logs in" unless change.key?(UPDATES) || change.key?(PMSET)
       end
@@ -146,17 +148,33 @@ class HostChecksTest < Minitest::Test
       agents = launch_agent(home, "failed", label: "private.failed", state: "{\n\t\"LastExitStatus\" = 256;\n};\n")
                .merge(launch_agent(home, "restarted", label: "private.restarted", state: "{\n\t\"LastExitStatus\" = 256;\n\t\"PID\" = 12;\n};\n"))
                .merge(launch_agent(home, "stopped", label: "private.stopped", state: "{\n\t\"LastExitStatus\" = 15;\n};\n"))
+               .merge(launch_agent(home, "idle", label: "private.idle", state: "{\n\t\"LastExitStatus\" = 9;\n};\n"))
                .merge(launch_agent(home, "fine", label: "private.fine", state: "{\n\t\"LastExitStatus\" = 0;\n};\n"))
                .merge(launch_agent(home, "own", label: AIOptimizer::Scheduler::LABEL, state: "{\n\t\"LastExitStatus\" = 256;\n};\n"))
                .merge(launch_agent(home, "unloaded", label: "private.unloaded"))
                .merge(launch_agent(home, "damaged", label: nil))
       found = finding(AIOptimizer::BackgroundJobsCheck, home, agents)
       assert_equal "warn", found.status
-      assert_includes found.detail, "1 of 4 loaded launch agents"
+      assert_includes found.detail, "1 of 5 loaded launch agents"
       assert_includes found.detail, "1 could not be checked"
       refute_match(/private/, found.to_h.to_s)
       in_tmpdir { |empty| assert_equal "pass", finding(AIOptimizer::BackgroundJobsCheck, empty).status }
     end
+  end
+
+  # The STATUS column of the whole list is an exit code, or a signal below zero.
+  def test_real_launchctl_reports_a_wait_status_for_one_job
+    rows = Open3.capture2("/bin/launchctl", "list").first.lines.drop(1).map { |line| line.chomp.split("\t") }
+    stopped = rows.select { |pid, status, _label| pid == "-" && status != "0" }.first(5)
+    skip "no job on this Mac ended with an error" if stopped.empty?
+    runner = AIOptimizer::CommandRunner.new
+    check = AIOptimizer::BackgroundJobsCheck.new(Struct.new(:runner).new(runner))
+    # One of them can start again between the two calls, but not all.
+    assert(stopped.any? do |_pid, status, label|
+      raw = runner.run(["/bin/launchctl", "list", label]).stdout[/"LastExitStatus" = (\d+);/, 1].to_i
+      raw == (status.to_i.positive? ? status.to_i * 256 : -status.to_i) &&
+        check.send(:state, label) == (%w[-9 -15].include?(status) ? :fine : :failed)
+    end)
   end
 
   def test_launch_agent_values_never_leave_plutil
@@ -193,6 +211,9 @@ class HostChecksTest < Minitest::Test
       refute_match(/private/, found.to_h.to_s)
 
       File.delete(File.join(home, ".codex", "auth.json"))
+      Dir.mkdir(File.join(home, ".codex", "auth.json"), 0o700)
+      assert_includes finding(AIOptimizer::CredentialFilesCheck, home).detail, "1 could not be checked"
+      Dir.rmdir(File.join(home, ".codex", "auth.json"))
       File.symlink(File.join(home, "missing"), File.join(home, ".codex", "auth.json"))
       assert_includes finding(AIOptimizer::CredentialFilesCheck, home).detail, "1 could not be checked"
     end

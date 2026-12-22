@@ -154,7 +154,7 @@ env AI_ENV_OPTIMIZER_DATA_DIR="$SAFE_DATA" "$TEST_ROOT/safe-bin/ai-env-optimizer
 mkdir -p "$SAFE_DATA/sessions" "$SAFE_DATA/reports"
 printf 'keep\n' > "$SAFE_DATA/sessions/mine"
 printf '{}\n' > "$SAFE_DATA/reports/latest-run.json"
-printf '[]\n' > "$SAFE_DATA/disk-preview.json"
+printf '[\n{"previewed_at":"2026-12-22T00:00:00Z","nonce":"x"}\n]\n' > "$SAFE_DATA/disk-preview.json"
 RECEIPT='{"schema_version":1,"product":"ai-env-optimizer","generated_at":"2026-08-01T01:00:00Z","status":"passed","exit_code":0,"summary":{},"problems":{},"changes":null}'
 mkdir -p "$SAFE_DATA/reports/history"
 printf '%s\n' "$RECEIPT" > "$SAFE_DATA/reports/history/run-20260801T010000Z.json"
@@ -281,22 +281,32 @@ OUTPUT="$OUTPUT$(env HOME="$PRIVATE_HOME" AI_ENV_OPTIMIZER_PREFIX="$PRIVATE_ROOT
 case "$OUTPUT" in *private-*) fail "a custom location was printed" ;; esac
 [ ! -e "$PRIVATE_ROOT" ] || fail "uninstall left the custom installation"
 
-# The published 0.3.0 installer can replace this version, as the README describes.
-if git -C "$ROOT_DIR" cat-file -e 'v0.3.0^{commit}' 2>/dev/null; then
-  mkdir -p "$TEST_ROOT/old"
-  git -C "$ROOT_DIR" archive --prefix=ai-env-optimizer-0.3.0/ v0.3.0 | gzip -n > "$TEST_ROOT/old/ai-env-optimizer-0.3.0.tar.gz"
-  (cd "$TEST_ROOT/old" && shasum -a 256 ai-env-optimizer-0.3.0.tar.gz > ai-env-optimizer-0.3.0.tar.gz.sha256)
-  git -C "$ROOT_DIR" show v0.3.0:install.sh > "$TEST_ROOT/old/install.sh"
-  ROLL_ROOT="$TEST_ROOT/roll-root"
-  ROLL_DATA="$TEST_ROOT/roll-data"
-  install_into "$ROLL_ROOT" "$TEST_ROOT/roll-bin" "/usr/bin:/bin"
-  env AI_ENV_OPTIMIZER_DATA_DIR="$ROLL_DATA" "$TEST_ROOT/roll-bin/ai-env-optimizer" setup --workspace-root "$TEST_ROOT/workspaces" >/dev/null
-  env AI_ENV_OPTIMIZER_RELEASE_BASE="file://$TEST_ROOT/old" AI_ENV_OPTIMIZER_PREFIX="$ROLL_ROOT" AI_ENV_OPTIMIZER_BIN_DIR="$TEST_ROOT/roll-bin" /bin/bash "$TEST_ROOT/old/install.sh" --version 0.3.0 >/dev/null
-  [ "$("$TEST_ROOT/roll-bin/ai-env-optimizer" version)" = "ai-env-optimizer 0.3.0" ] || fail "rollback did not install 0.3.0"
-  env AI_ENV_OPTIMIZER_DATA_DIR="$ROLL_DATA" "$TEST_ROOT/roll-bin/ai-env-optimizer" doctor --json | grep -c '"product.config"' >/dev/null || fail "0.3.0 cannot read the configuration"
-  install_into "$ROLL_ROOT" "$TEST_ROOT/roll-bin" "/usr/bin:/bin" || fail "upgrade from 0.3.0 failed"
-  [ "$("$TEST_ROOT/roll-bin/ai-env-optimizer" version)" = "ai-env-optimizer $VERSION" ] || fail "upgrade from 0.3.0 did not take effect"
-else
-  echo "skipped the 0.3.0 rollback: this checkout has no v0.3.0 tag"
-fi
+# The published installer of an earlier version can replace this one, as the README describes.
+for OLD in 0.3.0 0.5.0; do
+  if ! git -C "$ROOT_DIR" cat-file -e "v$OLD^{commit}" 2>/dev/null; then
+    echo "skipped the $OLD rollback: this checkout has no v$OLD tag"
+    continue
+  fi
+  mkdir -p "$TEST_ROOT/old-$OLD"
+  git -C "$ROOT_DIR" archive --prefix="ai-env-optimizer-$OLD/" "v$OLD" | gzip -n > "$TEST_ROOT/old-$OLD/ai-env-optimizer-$OLD.tar.gz"
+  (cd "$TEST_ROOT/old-$OLD" && shasum -a 256 "ai-env-optimizer-$OLD.tar.gz" > "ai-env-optimizer-$OLD.tar.gz.sha256")
+  git -C "$ROOT_DIR" show "v$OLD:install.sh" > "$TEST_ROOT/old-$OLD/install.sh"
+  ROLL_ROOT="$TEST_ROOT/roll-root-$OLD"
+  ROLL_BIN="$TEST_ROOT/roll-bin-$OLD"
+  ROLL_DATA="$TEST_ROOT/roll-data-$OLD"
+  rolled() { env AI_ENV_OPTIMIZER_DATA_DIR="$ROLL_DATA" "$ROLL_BIN/ai-env-optimizer" "$@"; }
+  install_into "$ROLL_ROOT" "$ROLL_BIN" "/usr/bin:/bin"
+  rolled setup --workspace-root "$TEST_ROOT/workspaces" --unattended --weekly-disk-preview >/dev/null
+  mkdir -p "$ROLL_DATA/reports"
+  printf '%s\n' "${RECEIPT%\}},\"disk\":{\"status\":\"unknown\",\"checked_at\":\"2026-08-01T01:00:00Z\"}}" > "$ROLL_DATA/reports/latest-run.json"
+  rolled report >/dev/null || fail "this version cannot read its own receipt"
+  env AI_ENV_OPTIMIZER_RELEASE_BASE="file://$TEST_ROOT/old-$OLD" AI_ENV_OPTIMIZER_PREFIX="$ROLL_ROOT" AI_ENV_OPTIMIZER_BIN_DIR="$ROLL_BIN" /bin/bash "$TEST_ROOT/old-$OLD/install.sh" --version "$OLD" >/dev/null
+  [ "$(rolled version)" = "ai-env-optimizer $OLD" ] || fail "rollback did not install $OLD"
+  rolled doctor --json | grep -c '"product.config"' >/dev/null || fail "$OLD cannot read the configuration"
+  # The README says that this version's report needs a new evening run first.
+  [ "$OLD" != 0.5.0 ] || ! rolled report >/dev/null 2>&1 || fail "$OLD read a receipt with a disk preview"
+  install_into "$ROLL_ROOT" "$ROLL_BIN" "/usr/bin:/bin" || fail "upgrade from $OLD failed"
+  [ "$(rolled version)" = "ai-env-optimizer $VERSION" ] || fail "upgrade from $OLD did not take effect"
+  rolled report >/dev/null || fail "the receipt was lost in the rollback to $OLD"
+done
 echo "install round trip passed"
