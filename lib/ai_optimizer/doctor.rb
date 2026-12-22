@@ -21,7 +21,8 @@ module AIOptimizer
             detail: "The failure was contained; sensitive command output was discarded.",
             remediation: "Run the native tool doctor, then retry AI Environment Optimizer.",
             required: check.required?,
-            affects: ["ai-env-optimizer"]
+            affects: ["ai-env-optimizer"],
+            unchecked: check_class::ID_PREFIXES
           )
         end
       end

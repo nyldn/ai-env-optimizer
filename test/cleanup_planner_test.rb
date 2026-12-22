@@ -58,6 +58,18 @@ class CleanupPlannerTest < Minitest::Test
     end
   end
 
+  def test_refuses_when_other_profiles_could_not_be_looked_for
+    in_tmpdir do |home|
+      cache = source(id: "test.cache", components: ["cache"], classification: "regenerable", eligible: true)
+      write_old_file(File.join(home, "cache", "old"))
+      profiles = AIOptimizer::StorageSource.new(
+        id: "home.profiles", provider: "test", base: :home, components: ["profiles"],
+        classification: "unclassified", cleanup_eligible: false, unavailable: true
+      )
+      assert_raises(AIOptimizer::OwnershipError) { planner(home, [cache, profiles]).preview(older_than_days: 30, min_size_mb: 1) }
+    end
+  end
+
   def test_defaults_and_source_level_minimum_are_enforced
     in_tmpdir do |home|
       cache_source = source(

@@ -81,6 +81,23 @@ A useful first request is:
 Codex automatically discovers `AGENTS.md`; Claude Code loads `CLAUDE.md`, which
 imports the same contract.
 
+## Evening receipts
+
+When the user asks what changed overnight or about a notification, read the stored
+result instead of starting a new check:
+
+```sh
+./bin/ai-env-optimizer report --json
+```
+
+`problems` maps the open finding IDs to their status, and `changes` lists the `new`,
+`worsened`, and `resolved` ones, or is `null` for a first run. After a skipped or
+incomplete run, use the same keys inside `last_completed`. The IDs match those in
+`scan --json`, which has the details and next steps. Two exist only in receipts:
+`storage.size` means that the total is over the warning threshold, and
+`storage.unknown_sources` that some locations could not be measured. Run
+`storage --json` for their current values.
+
 ## Storage requests
 
 Make storage inventory the first command only when the user asks about storage

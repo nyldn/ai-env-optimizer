@@ -89,12 +89,34 @@ Numbered `profile` IDs are the extra `~/.claude-*` and `~/.codex-*` directories
 in alphabetical order. Then:
 
 - `home.profiles` means your home folder itself cannot be listed, so extra
-  profiles could not be looked for;
+  profiles could not be looked for and cleanup preview stops;
 - for a symlink, no repair is needed if you made it on purpose; the optimizer
   does not follow it, but `storage` keeps exiting 1 and evening receipts keep
   saying `unknown` because its size stays unmeasured;
 - for an unreadable folder, check its owner and permissions with `ls -leO`, or
   grant your terminal access under System Settings > Privacy & Security.
+
+## The evening check could not complete
+
+`ai-env-optimizer report` shows a `Reason`, which is the class of the error, and
+the last completed run. For a reason that starts with `Errno::`, check that you
+own the data folder and everything in it, for example after running the command
+with `sudo`: `ls -leOR ~/Library/Application\ Support/io.github.nyldn.ai-env-optimizer`
+(`io.github.nyldn.ai-optimizer` for an installation first made with v0.1).
+If `report` still shows an older run, no receipt could be saved; `doctor` reports a data
+folder that is a symlink, is not a folder, or belongs to something else under
+`product.config`.
+
+## A tool is missing only in evening receipts
+
+The evening run searches the PATH launchd supplies, `~/.local/bin`,
+`/opt/homebrew/bin`, and `/usr/local/bin`. Link a tool from another location, such
+as nvm, Volta, or Bun, into `~/.local/bin`. If the receipt then says that its version
+check failed, the tool is probably a script whose interpreter is also elsewhere; link
+that too, for example `node` for a tool installed with npm under nvm.
+
+macOS also grants folder access per application, so a project in Documents or Desktop
+that your terminal may read can be reported as unreadable only in the evening.
 
 ## Cleanup says the preview expired
 

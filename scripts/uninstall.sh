@@ -133,7 +133,14 @@ remove_state() {
           grep -E '/ai-optimizer-maintenance(-v1-[0-9a-f]{12})?$')
         ;;
       logs) rm -f "${DATA_DIR:?}"/logs/daily.out.log "${DATA_DIR:?}"/logs/daily.err.log || return 1 ;;
-      reports) rm -f "${DATA_DIR:?}"/reports/latest-run.json "${DATA_DIR:?}"/reports/latest-cleanup.json || return 1 ;;
+      reports)
+        rm -f "${DATA_DIR:?}"/reports/latest-run.json "${DATA_DIR:?}"/reports/latest-cleanup.json || return 1
+        if [ -d "${DATA_DIR:?}/reports/history" ] && [ ! -L "${DATA_DIR:?}/reports/history" ]; then
+          # The product's own check decides which receipts are unchanged; without it, all are kept.
+          /usr/bin/ruby -I "$INSTALL_ROOT/lib" -r ai_optimizer -e 'AIOptimizer::Maintenance.remove_history(ARGV.fetch(0))' "$DATA_DIR" || true
+          rmdir "${DATA_DIR:?}/reports/history" 2>/dev/null || true
+        fi
+        ;;
     esac
     rmdir "${DATA_DIR:?}/${folder:?}" 2>/dev/null || true
   done
@@ -199,7 +206,7 @@ link_failed() {
 }
 # Checked before anything is removed, because a partial removal cannot be undone.
 if [ "$KEEP_STATE" -eq 0 ] && owns_data_dir; then
-  for folder in "$DATA_DIR" "$DATA_DIR/bin" "$DATA_DIR/logs" "$DATA_DIR/reports"; do
+  for folder in "$DATA_DIR" "$DATA_DIR/bin" "$DATA_DIR/logs" "$DATA_DIR/reports" "$DATA_DIR/reports/history"; do
     [ -d "$folder" ] && [ ! -L "$folder" ] || continue
     [ -r "$folder" ] && [ -w "$folder" ] && [ -x "$folder" ] || {
       echo "The data folder or a folder in it is not writable, so nothing was removed." >&2

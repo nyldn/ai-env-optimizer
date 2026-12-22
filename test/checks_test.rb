@@ -268,12 +268,15 @@ class ChecksTest < Minitest::Test
   end
 
   def finding_for(dir, id, path: "", runner: TestSupport::FakeCommandRunner.new, engine: AIOptimizer::Doctor)
-    context = AIOptimizer::CheckContext.new(
+    engine.new(context_for(dir, path: path, runner: runner)).run.findings.find { |item| item.id == id }
+  end
+
+  def context_for(dir, path: "", runner: TestSupport::FakeCommandRunner.new)
+    AIOptimizer::CheckContext.new(
       home: dir, data_dir: File.join(dir, "data"), workspace_root: dir,
       path: path, runner: runner,
       platform: "darwin", architecture: "arm64", macos_version: "15.6"
     )
-    engine.new(context).run.findings.find { |item| item.id == id }
   end
 
   def write_skill(dir, tool_root, name, description)
@@ -745,6 +748,82 @@ class ChecksTest < Minitest::Test
         File.mkfifo(path)
       end
       Timeout.timeout(5) { assert_includes finding_for(dir, "skills.inventory").detail, "2 unreadable files" }
+    end
+  end
+
+  # Restoring access must not make a known difference look resolved and then new.
+  def test_skill_problems_that_could_not_be_compared_are_marked_unchecked
+    both = %w[skills.divergent_copies skills.linked_candidates]
+    {
+      ->(copy) { File.chmod(0, File.join(copy, "SKILL.md")) } => both.first(1),
+      ->(copy) { File.chmod(0, copy) } => both.first(1),
+      ->(copy) { File.rename(copy, "#{copy}-moved"); File.symlink("#{copy}-none", copy) } => both.first(1),
+      ->(copy) { File.chmod(0, File.dirname(copy)) } => both,
+      ->(copy) { File.write(File.join(copy, "SKILL.md"), "no header") } => [],
+      ->(copy) { File.chmod(0, File.join(File.dirname(copy), "other", "SKILL.md")) } => []
+    }.each do |damage, expected|
+      in_tmpdir do |dir|
+        write_skill(dir, ".claude", "shared", "same")
+        copy = write_skill(dir, ".codex", "shared", "same")
+        write_skill(dir, ".codex", "other", "alone")
+        assert_empty finding_for(dir, "skills.inventory").unchecked
+        damage.call(copy)
+        begin
+          assert_equal expected, finding_for(dir, "skills.inventory").unchecked
+        ensure
+          File.chmod(0o755, File.dirname(copy))
+          File.chmod(0o755, copy) if File.directory?(copy)
+        end
+      end
+    end
+  end
+
+  def test_an_unreadable_configuration_marks_its_inventory_unchecked
+    in_tmpdir do |dir|
+      FileUtils.mkdir_p([File.join(dir, ".codex"), File.join(dir, "Library", "Application Support", "Claude")])
+      [".claude.json", ".codex/config.toml", "Library/Application Support/Claude/claude_desktop_config.json"].each do |name|
+        File.write(File.join(dir, name), "[ broken")
+      end
+      %w[claude codex claude_desktop].each do |name|
+        assert_equal ["mcp.#{name}.configured"], finding_for(dir, "mcp.#{name}.parse").unchecked
+      end
+    end
+  end
+
+  def test_a_crashed_check_marks_only_its_own_findings_unchecked
+    in_tmpdir do |dir|
+      crashed = Struct.new(:required?) do
+        def call
+          raise "private"
+        end
+      end
+      scan = -> { AIOptimizer::Scanner.new(context_for(dir)).run.findings }
+      healthy = scan.call.map(&:id)
+      AIOptimizer::Scanner::CHECKS.each do |check|
+        check.stub(:new, ->(_context) { crashed.new(false) }) do
+          findings = scan.call
+          crash = findings.find { |finding| finding.id.start_with?("checks.") }
+          assert_equal healthy - findings.map(&:id), healthy.select { |id| id.start_with?(*crash.unchecked) }
+          refute_includes crash.to_h.keys, :unchecked
+        end
+      end
+    end
+  end
+
+  def test_a_data_folder_that_cannot_be_claimed_is_not_reported_as_valid_or_never_set_up
+    {
+      ->(data) { FileUtils.mkdir_p(data); File.write(File.join(data, "notes.txt"), "x") } => "does not belong to",
+      ->(data) { File.write(data, "x") } => "is not a folder",
+      ->(data) { AIOptimizer::Config.new(data_dir: "#{data}-real").claim; File.symlink("#{data}-real", data) } => "is a symlink"
+    }.each do |damage, message|
+      in_tmpdir do |dir|
+        damage.call(File.join(dir, "data"))
+        assert_raises(AIOptimizer::OwnershipError) { AIOptimizer::Config.new(data_dir: File.join(dir, "data")).claim }
+        finding = finding_for(dir, "product.config")
+        assert_equal "fail", finding.status
+        assert_includes finding.message, message
+        refute_includes finding.remediation, "invalid file"
+      end
     end
   end
 

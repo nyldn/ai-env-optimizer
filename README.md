@@ -39,14 +39,13 @@ launchd only if you add `--schedule`.
 - Opt-in evening diagnostics through one product-owned user launch agent.
 - No telemetry and no autonomous code repair.
 
-Version 0.4.0 makes the evidence more accurate: MCP servers are counted by scope,
-skills that differ between tools are reported, and a check that could not complete is
-no longer shown as a pass. See the [changelog](CHANGELOG.md).
+Version 0.5.0 compares each evening run with the previous one and notifies you only
+about new or worsened problems. See the [changelog](CHANGELOG.md).
 
 Example:
 
 ```text
-AI Environment Optimizer 0.4.0
+AI Environment Optimizer 0.5.0
 
 [PASS] system.macos - macOS is supported
 [PASS] tools.claude.present - Claude Code is available
@@ -205,6 +204,30 @@ The default is 21:00 local time. AI Environment Optimizer accepts 19:00 through
 waking later in the morning records `skipped_outside_window` and performs no scan.
 Evening maintenance never applies cleanup; it only records aggregate storage
 health and a warning when configured storage exceeds the default 10 GiB threshold.
+
+Each completed run is compared with the previous completed one:
+
+- *New* problems were not open before. *Worse* means that the status of the same finding
+  went from `warn` to `unknown` or `fail`, or from `unknown` to `fail`. A count that
+  grows inside a finding, such as more unreadable skills, is not a change.
+- *Resolved* problems were checked again and are gone. A problem that could not be
+  checked again stays open.
+- A macOS notification appears only for new or worse problems, or when the check could
+  not complete. The first run has nothing to compare with, so it is silent. To turn
+  notifications off, use Script Editor in System Settings > Notifications.
+
+`ai-env-optimizer report` lists the open, new, worse, and resolved problems. After a
+skipped or incomplete run it shows the last completed run as well, starting with the
+first one that 0.5.0 completes. Completed receipts are kept for 30 days in
+`reports/history` inside the data folder, and the newest one is kept until another
+run completes. A receipt that a wrong clock dated in the future stays until that date.
+
+launchd starts jobs with a minimal PATH, so the evening run also searches
+`~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. A tool installed elsewhere,
+for example by nvm, Volta, or Bun, shows as missing in evening receipts even when
+`doctor` finds it in Terminal. A link to it in `~/.local/bin` fixes that; a tool that is
+a script also needs a link to its interpreter, such as `node`.
+
 Configuration, receipts, and scheduler logs are stored with owner-only
 permissions.
 The direct-install launch agent uses an owner-only, product-owned maintenance launcher under
@@ -257,7 +280,7 @@ The direct path verifies the installer before it runs, then the installer
 verifies the release archive before changing live paths:
 
 ```sh
-VERSION=0.4.0
+VERSION=0.5.0
 curl -fLO "https://github.com/nyldn/ai-env-optimizer/releases/download/v$VERSION/install.sh" &&
 curl -fLO "https://github.com/nyldn/ai-env-optimizer/releases/download/v$VERSION/install.sh.sha256" &&
 shasum -a 256 -c install.sh.sha256 &&
@@ -298,14 +321,16 @@ An install first made with v0.1 stays in `~/.local/share/ai-optimizer`; run
 
 Add `--keep-state` to retain AI Environment Optimizer configuration and reports.
 Uninstall removes the installation, its command links, and the state files the product
-writes. Anything else in its data folder is kept. If the evening job cannot be removed,
+writes. Anything else in its data folder is kept, including any file in
+`reports/history` that is not a valid receipt. If the evening job cannot be removed,
 was scheduled from another LaunchAgents folder, or the data folder is not writable, it
 stops and leaves the installation in place. Custom locations must be absolute paths, and
 the command and data folders must be outside the installation folder.
 
 To return a direct install to an earlier version, run that release's verified
-installer, for example `bash install.sh --version 0.3.0`. Configuration and
-reports are kept. The Homebrew tap publishes only the current version, so to go
+installer, for example `bash install.sh --version 0.4.0`. Configuration and
+reports are kept, but `report` in 0.4.0 cannot read a 0.5.0 receipt until the next
+evening run replaces it, and its uninstaller leaves `reports/history` in place. The Homebrew tap publishes only the current version, so to go
 back, uninstall the formula and use the direct installer.
 
 ## Development

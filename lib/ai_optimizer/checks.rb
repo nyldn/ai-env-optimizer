@@ -40,7 +40,7 @@ module AIOptimizer
         # Relative entries mean the current folder, and a scan must not run a file from there.
         next unless directory.start_with?("/", "~/")
 
-        candidate = File.expand_path(File.join(directory, name))
+        candidate = File.expand_path(File.join(directory.sub(%r{\A~(?=/)}, home), name))
         next unless File.file?(candidate) && File.executable?(candidate)
 
         identity = begin
@@ -57,6 +57,8 @@ module AIOptimizer
   end
 
   class SystemCheck
+    ID_PREFIXES = %w[system.].freeze
+
     def initialize(context)
       @context = context
     end
@@ -89,6 +91,7 @@ module AIOptimizer
   end
 
   class ToolsCheck
+    ID_PREFIXES = %w[tools.].freeze
     TOOLS = {
       "claude" => "Claude Code",
       "codex" => "Codex",
@@ -212,6 +215,8 @@ module AIOptimizer
   end
 
   class MCPCheck
+    ID_PREFIXES = %w[mcp.claude. mcp.codex.].freeze
+
     def initialize(context)
       @context = context
     end
@@ -320,12 +325,14 @@ module AIOptimizer
         message: "#{label} MCP configuration could not be parsed",
         detail: "#{@reading} is present but invalid, unreadable, or a link to a missing file.",
         remediation: "Check that the file, or the file it links to, exists and is readable; then validate it with the #{label} native doctor.",
-        required: false, affects: [id_name]
+        required: false, affects: [id_name], unchecked: ["mcp.#{id_name}.configured"]
       )
     end
   end
 
   class SkillsCheck
+    ID_PREFIXES = %w[skills.].freeze
+
     def initialize(context)
       @context = context
     end
@@ -339,6 +346,8 @@ module AIOptimizer
       files = []
       states = Hash.new(0)
       unavailable_links = 0
+      unread = [] # skills whose SKILL.md could not be reached
+      unread_root = false
       roots.each do |tool_root|
         # Codex keeps its bundled skills one level down, in .system.
         [tool_root, File.join(tool_root, ".system")].each do |root|
@@ -350,6 +359,7 @@ module AIOptimizer
             candidate = File.join(root, name)
             if unavailable_link?(candidate)
               unavailable_links += 1
+              unread << [tool_root, name]
               next
             end
             skill_file = File.join(candidate, "SKILL.md")
@@ -359,9 +369,11 @@ module AIOptimizer
             states[frontmatter_state(skill_file, tool_root)] += 1
           rescue SystemCallError
             states[:unreadable] += 1
+            unread << [tool_root, name]
           end
         rescue SystemCallError
           states[:unreadable] += 1 # one broken root must not hide the others
+          unread_root = true
           break
         end
       end
@@ -374,6 +386,13 @@ module AIOptimizer
       # Two readable copies that differ are a proven difference, whatever a third one holds.
       divergent = digests.count { |copies| copies.compact.uniq.length > 1 }
       uncompared = digests.count { |copies| copies.include?(nil) && copies.compact.uniq.length <= 1 }
+      # A copy that was not read could still differ from the one in another root.
+      present = files.map { |root, file, _compared| [root, File.basename(File.dirname(file))] } + unread
+      uncertain = unread_root || uncompared.positive? ||
+                  unread.any? { |root, name| present.any? { |other, match| match == name && other != root } }
+      unchecked = []
+      unchecked << "skills.divergent_copies" if uncertain && divergent.zero?
+      unchecked << "skills.linked_candidates" if unread_root && unavailable_links.zero?
       invalid, unreadable = states.values_at(:invalid, :unreadable)
       status = if (invalid + unreadable).positive?
                  "warn"
@@ -394,7 +413,7 @@ module AIOptimizer
                      elsif unreadable.positive?
                        "Repair broken links and restore read permission in the skill folders."
                      end,
-        required: false, affects: ["claude", "codex"]
+        required: false, affects: ["claude", "codex"], unchecked: unchecked
       )]
       if divergent.positive?
         noun = divergent == 1 ? "name has" : "names have"
@@ -474,12 +493,23 @@ module AIOptimizer
   end
 
   class ProductCheck
+    ID_PREFIXES = %w[product.].freeze
+
     def initialize(context)
       @context = context
     end
 
     def call
       config = Config.new(data_dir: @context.data_dir, default_workspace_root: @context.workspace_root)
+      if (problem = data_folder_problem(config))
+        return [Finding.new(
+          id: "product.config", category: "product", status: "fail",
+          message: "The data folder #{problem}",
+          detail: "Setup, evening runs, and cleanup refuse to write there.",
+          remediation: "Move what is there elsewhere, or set AI_ENV_OPTIMIZER_DATA_DIR to an empty folder, then run ai-env-optimizer setup.",
+          required: true, affects: ["ai-env-optimizer"]
+        )]
+      end
       if StorageWalk.present?(config.path)
         config.load
         [Finding.new(
@@ -507,9 +537,23 @@ module AIOptimizer
     def required?
       true
     end
+
+    private
+
+    # The same conditions under which Config#claim refuses the folder.
+    def data_folder_problem(config)
+      return "is a symlink" if File.symlink?(config.data_dir)
+      return "is not a folder" if File.exist?(config.data_dir) && !File.directory?(config.data_dir)
+
+      config.verify_existing_ownership
+      nil
+    rescue OwnershipError
+      "holds files but does not belong to AI Environment Optimizer"
+    end
   end
 
   class WorkspaceCheck
+    ID_PREFIXES = %w[workspaces.].freeze
     # A scan must not rewrite an index, start a monitor hook, or follow a caller's repository.
     GIT_STATUS_PREFIX = ["/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false"].freeze
     # Git would run a submodule's own hooks and filters, so only its commit is compared.

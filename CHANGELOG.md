@@ -3,6 +3,27 @@
 All notable changes are documented here. AI Environment Optimizer follows semantic
 versioning.
 
+## 0.5.0 - 2026-12-22
+
+- Keep 30 days of evening receipts and record which problems are new, worse, or
+  resolved since the previous completed run. A problem that could not be checked
+  again stays open. `report` shows the lists, and after a skipped or incomplete run
+  it still shows the last completed one.
+- Send a macOS notification only when an evening run finds a new or worsened
+  problem, or cannot complete. The first run after upgrading is a silent
+  baseline.
+- Search `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin` during evening
+  runs, and start the tools found there with the same search path. launchd's
+  minimal PATH had hidden the Claude Code, Codex, and Graphify CLIs.
+- Record the kind of error when an evening run cannot complete.
+- Say in `doctor` when the data folder is a symlink, is not a folder, or holds files that
+  do not belong to this product, instead of reporting that setup never ran.
+- Start tools without the relative PATH entries, so that a script's interpreter is never
+  taken from the current folder.
+- Refuse cleanup when the home folder cannot be listed, because protected data in
+  another profile could then be missed.
+- `scripts/uninstall.sh` also removes the stored receipts.
+
 ## 0.4.0 - 2026-12-22
 
 Accurate MCP, skill, and workspace evidence:

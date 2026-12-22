@@ -326,33 +326,78 @@ module AIOptimizer
         @stdout.puts(options[:json] ? JSON.generate("status" => "no_report") : "No scheduled-run report yet.")
         return 0
       end
+      begin
+        completed = Maintenance.last_completed(data_dir) if %w[skipped_outside_window unknown].include?(payload.fetch("status"))
+      rescue SystemCallError
+        unreadable = true
+      end
       if options[:json]
+        payload = payload.merge("last_completed" => completed) if completed
+        payload = payload.merge("last_completed_unreadable" => true) if unreadable
         @stdout.puts(JSON.generate(payload))
       else
         @stdout.puts("Latest maintenance: #{payload.fetch("status")}")
         @stdout.puts("Generated: #{payload.fetch("generated_at")}")
-        if (storage = payload["storage"])
+        @stdout.puts("Reason: #{payload.fetch("reason")}") if payload.key?("reason")
+        @stdout.puts("Last completed run: #{completed.fetch("generated_at")}, #{completed.fetch("status")}") if completed
+        @stdout.puts("Last completed run: the stored receipts could not be read") if unreadable
+        if (storage = (completed || payload)["storage"])
           @stdout.puts("Storage: #{storage.fetch("status")}, #{storage.fetch("unknown_sources", 0)} unknown locations")
         end
+        print_problems(completed || payload)
       end
       payload.fetch("exit_code")
+    end
+
+    def print_problems(payload)
+      problems = payload["problems"]
+      return unless problems
+
+      open = problems.map { |id, status| "#{id} (#{status})" }
+      @stdout.puts("Open problems: #{open.empty? ? "none" : open.join(", ")}")
+      changes = payload["changes"]
+      return @stdout.puts("Changes: no earlier completed run to compare with.") unless changes
+
+      { "New" => "new", "Worse" => "worsened", "Resolved" => "resolved" }.each do |label, key|
+        ids = changes.fetch(key)
+        @stdout.puts("#{label}: #{ids.empty? ? "none" : ids.join(", ")}")
+      end
+    end
+
+    # launchd supplies a minimal PATH that hides normally installed tools.
+    def maintenance_path
+      [@env.fetch("PATH", ""), File.join(home_dir, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
+        .reject(&:empty?).join(File::PATH_SEPARATOR)
+    end
+
+    def send_notification(message)
+      CommandRunner.new(home: home_dir).run(
+        ["/usr/bin/osascript", "-e", "on run argv",
+         "-e", "display notification (item 1 of argv) with title \"AI Environment Optimizer\"",
+         "-e", "end run", message], timeout: 10
+      )
     end
 
     def run_maintenance
       config.claim
       maintenance = Maintenance.new(
         data_dir: data_dir,
-        doctor: -> { Scanner.new(build_context(nil)).run },
+        doctor: -> { Scanner.new(build_context(nil, path: maintenance_path)).run },
         storage: -> { build_storage_report },
-        warning_bytes: config.storage_warning_bytes
+        warning_bytes: config.storage_warning_bytes,
+        notifier: method(:send_notification)
       )
       receipt = maintenance.run
       @stdout.puts(JSON.generate(receipt))
       receipt.fetch("exit_code")
+    rescue StandardError
+      # No receipt could be written, so this is the only visible sign.
+      send_notification("The evening check could not complete. Run ai-env-optimizer doctor.")
+      raise
     end
 
-    def build_context(workspace_override)
-      runner = CommandRunner.new(home: home_dir)
+    def build_context(workspace_override, path: @env["PATH"].to_s)
+      runner = CommandRunner.new(home: home_dir, path: path)
       values = begin
         config.load
       rescue ConfigError, OwnershipError
@@ -365,7 +410,7 @@ module AIOptimizer
         home: home_dir,
         data_dir: data_dir,
         workspace_root: workspace_root,
-        path: @env.fetch("PATH", ""),
+        path: path,
         runner: runner,
         platform: RbConfig::CONFIG.fetch("host_os", ""),
         architecture: architecture_result.success? ? architecture_result.stdout.strip : "unknown",

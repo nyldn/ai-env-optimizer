@@ -108,5 +108,11 @@ compatibility alias. Canonical `AI_ENV_OPTIMIZER_*` environment variables take
 precedence over supported legacy `AI_OPTIMIZER_*` variables.
 
 Both scheduling paths run diagnostics only within 19:00–02:00 local time.
+Completed runs are stored in `reports/history` and compared by finding ID and
+status; only new or worsened problems, and runs that cannot complete, reach the
+notifier. A finding declares in `unchecked` which other findings it kept from being checked, and those stay open
+instead of counting as resolved. Every run, including a skipped or incomplete one,
+ends by removing this product's own `run-*.json` receipts after 30 days. The newest
+completed one is kept as the baseline, and a file that cannot be removed is left for the next run.
 Storage inventory may add an aggregate warning to the maintenance receipt, but
 maintenance has no dependency on the cleanup planner or executor.

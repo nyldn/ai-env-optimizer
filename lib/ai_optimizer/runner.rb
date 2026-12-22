@@ -23,8 +23,13 @@ module AIOptimizer
     MAX_CAPTURE_BYTES = 1_048_576
     PIPE_GRACE_SECONDS = 1
 
-    def initialize(home: Dir.home)
+    # Commands are started with PATH set to path, so that a script finds its interpreter there too.
+    # Relative entries mean the current folder, and nothing from there may run.
+    def initialize(home: Dir.home, path: nil)
       @home = File.expand_path(home)
+      absolute = path.to_s.split(File::PATH_SEPARATOR).map { |entry| entry.sub(%r{\A~(?=/)}, @home) }.select { |entry| entry.start_with?("/") }
+      absolute = %w[/usr/bin /bin] if absolute.empty? # an empty PATH would also mean the current folder
+      @environment = path ? { "PATH" => absolute.join(File::PATH_SEPARATOR) } : {}
     end
 
     def run(argv, timeout: 10, env: {})
@@ -37,7 +42,7 @@ module AIOptimizer
       timed_out = false
       incomplete = false
 
-      Open3.popen3(env, *argv, pgroup: true) do |stdin, stdout, stderr, wait_thread|
+      Open3.popen3(@environment.merge(env), *argv, pgroup: true) do |stdin, stdout, stderr, wait_thread|
         stdin.close
         readers = [drain(stdout), drain(stderr)]
         begin
